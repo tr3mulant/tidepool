@@ -4,3 +4,17 @@ Instructions for any coding agent working in this repo.
 
 - Keep it agent-agnostic. Don't commit tool-specific dirs (`.claude/`, `.cursor/`, `.codex/`, …).
 - Work on a branch and open a PR. `main` is protected.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues for `tr3mulant/tidepool` (via `gh`). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
