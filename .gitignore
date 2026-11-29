@@ -5,3 +5,5 @@ dist/
 *.db
 *.db-*
 .DS_Store
+.env
+.env.*
