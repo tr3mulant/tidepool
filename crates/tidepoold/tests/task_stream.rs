@@ -6,16 +6,24 @@ use axum::http::{Request, StatusCode};
 use common::{Harness, REPO, send, sse};
 use serde_json::{Value, json};
 
+/// Creates a Task, waiting (≤5 s) for the previous Captain to exit and free the repo.
 async fn create(router: &Router, message: &str) -> Value {
-    let req = Request::post("/api/tasks")
-        .header("content-type", "application/json")
-        .body(Body::from(
-            json!({"repo": REPO, "message": message}).to_string(),
-        ))
-        .unwrap();
-    let (status, text) = send(router, req).await;
-    assert_eq!(status, StatusCode::CREATED, "{text}");
-    serde_json::from_str(&text).unwrap()
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let req = Request::post("/api/tasks")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"repo": REPO, "message": message}).to_string(),
+            ))
+            .unwrap();
+        let (status, text) = send(router, req).await;
+        if status == StatusCode::CONFLICT && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            continue;
+        }
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        return serde_json::from_str(&text).unwrap();
+    }
 }
 
 #[tokio::test]
