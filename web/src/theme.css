@@ -1,0 +1,30 @@
+/* Dark only. Every colour on the page is one of these semantic tokens. */
+:root {
+  color-scheme: dark;
+  --bg: #0d1117;
+  --surface: #161b22;
+  --text: #e6edf3;
+  --muted: #8b949e;
+  --accent: #2f81f7;
+  --status-starting: #8b949e;
+  --status-working: #2f81f7;
+  --status-pr_opened: #3fb950;
+  --status-blocked: #d29922;
+  --status-failed: #f85149;
+  --status-cancelled: #6e7681;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+main {
+  padding: 16px;
+}
+
+.muted {
+  color: var(--muted);
+}
