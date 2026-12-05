@@ -63,6 +63,15 @@ async fn log(r: &Router, id: &Value) -> Vec<Value> {
     }
 }
 
+/// The outcomes of the log's `result` Events: a Task ends exactly once.
+fn results(events: &[Value]) -> Vec<&str> {
+    events
+        .iter()
+        .filter(|e| e["type"] == "result")
+        .map(|e| e["outcome"].as_str().unwrap())
+        .collect()
+}
+
 async fn wait_for_file(path: &Path) -> String {
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
@@ -89,9 +98,7 @@ async fn cancel_stops_a_captain_that_exits_on_sigterm() {
     assert_eq!(done["id"], task["id"]);
     assert_eq!(done["status"], "cancelled");
     let events = log(&r, &task["id"]).await;
-    let last = events.last().unwrap();
-    assert_eq!(last["type"], "result");
-    assert_eq!(last["outcome"], "cancelled");
+    assert_eq!(results(&events), ["cancelled"]);
 }
 
 #[tokio::test]
@@ -108,7 +115,7 @@ async fn cancel_kills_a_captain_that_ignores_sigterm_after_the_grace_period() {
     let done = s.next().await.data;
     assert_eq!(done["status"], "cancelled");
     let events = log(&r, &task["id"]).await;
-    assert_eq!(events.last().unwrap()["outcome"], "cancelled");
+    assert_eq!(results(&events), ["cancelled"]);
 }
 
 #[tokio::test]

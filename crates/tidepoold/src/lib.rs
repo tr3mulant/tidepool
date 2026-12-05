@@ -6,6 +6,7 @@ use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -333,8 +334,7 @@ fn start_captain(app: Arc<Shared>, task: &Task) {
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        // ponytail: stderr dropped until #38 stores it as `log` Events.
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     if let Some(p) = &app.path {
         cmd.env("PATH", p);
     }
@@ -368,21 +368,38 @@ fn start_captain(app: Arc<Shared>, task: &Task) {
 
 /// Follows the Captain's JSONL stdout: logs every Event, first `text`/`toolCall` → `working`,
 /// `result` → its outcome. Nothing after the `result` (including the exit code) counts.
+/// Each stderr line is logged as a daemon `log {text}` Event.
 async fn supervise(app: Arc<Shared>, task: Task, mut child: Child) {
     let id = task.id;
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    // Byte segments, not `lines()`: a non-UTF-8 line must not stop the reading.
+    let mut out = BufReader::new(child.stdout.take().unwrap()).split(b'\n');
+    let mut err = BufReader::new(child.stderr.take().unwrap()).split(b'\n');
+    let (mut out_open, mut err_open) = (true, true);
     let (mut working, mut done) = (false, false);
-    while let Ok(Some(line)) = lines.next_line().await {
+    while out_open || err_open {
+        let (line, stdout) = tokio::select! {
+            l = out.next_segment(), if out_open => (l, true),
+            l = err.next_segment(), if err_open => (l, false),
+        };
+        let Ok(Some(line)) = line else {
+            *(if stdout { &mut out_open } else { &mut err_open }) = false;
+            continue;
+        };
         if done {
             continue; // keep draining so the Captain never blocks on a full pipe
         }
-        // ponytail: non-Event lines skipped until #38 logs them as `log`.
-        let Ok(Value::Object(event)) = serde_json::from_str::<Value>(&line) else {
-            continue;
+        let line = String::from_utf8_lossy(&line);
+        // An Event is a stdout JSON object with a string `type`; anything else is a `log` line.
+        let event = match serde_json::from_str::<Value>(&line) {
+            Ok(Value::Object(e)) if stdout && e.get("type").is_some_and(Value::is_string) => e,
+            _ => {
+                app.log(
+                    id,
+                    json!({"type": "log", "text": line}).as_object().unwrap(),
+                );
+                continue;
+            }
         };
-        if !event.get("type").is_some_and(Value::is_string) {
-            continue;
-        }
         app.log(id, &event);
         let event = Value::Object(event);
         match event["type"].as_str() {
@@ -414,16 +431,28 @@ async fn supervise(app: Arc<Shared>, task: Task, mut child: Child) {
             _ => {}
         }
     }
-    let _ = child.wait().await;
+    let status = child.wait().await;
     // ponytail: the pgid stays in the map until here, so a cancel landing between the
     // reap and this removal signals a group that may be gone (ESRCH, harmless) — pid
     // reuse within that instant is the ceiling.
     let captain = app.captains.lock().unwrap().remove(&id);
-    if captain.is_some_and(|c| c.cancelled) && !done {
+    if done {
+        // The Captain's own result stands, even if it arrived during a cancel's grace.
+    } else if captain.is_some_and(|c| c.cancelled) {
         let reason = "cancelled by the developer";
         let event = json!({"type": "result", "outcome": "cancelled", "reason": reason});
         app.log(id, event.as_object().unwrap());
         app.set_status(id, "cancelled", Some(reason), None);
+    } else {
+        let how = match status {
+            Ok(s) => match (s.code(), s.signal()) {
+                (Some(c), _) => c.to_string(),
+                (_, Some(n)) => format!("by signal {n}"),
+                _ => s.to_string(),
+            },
+            Err(e) => format!("(wait failed: {e})"),
+        };
+        app.fail(id, &format!("exited {how} without a result"));
     }
     app.release(&task.repo);
 }
