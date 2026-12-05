@@ -46,7 +46,14 @@ async fn snapshot_holds_existing_tasks() {
 
     let f = sse(&r, "/api/tasks/stream").await.next().await;
     assert_eq!(f.event, "snapshot");
-    assert_eq!(f.data, json!({"repos": [REPO], "tasks": [first, second]}));
+    assert_eq!(f.data["repos"], json!([REPO]));
+    // Status/updated_at move on as the fake Captains exit: compare what doesn't.
+    let fixed = |t: &Value| (t["id"].clone(), t["issue"].clone(), t["title"].clone());
+    let tasks = f.data["tasks"].as_array().unwrap();
+    assert_eq!(
+        tasks.iter().map(fixed).collect::<Vec<_>>(),
+        [fixed(&first), fixed(&second)]
+    );
 }
 
 #[tokio::test]
