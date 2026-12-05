@@ -14,6 +14,10 @@ _Avoid_: project, target, client repo, harbor
 One unit of work that starts from a chat message and is carried out by one Captain, tracked by its status until it ends: done, failed or cancelled.
 _Avoid_: job, run, ticket
 
+**Turn**:
+One stretch of a Captain's work on its Task, from a message to an outcome.
+_Avoid_: run, iteration, round
+
 **Event**:
 One record a Captain reports about its progress while it runs, kept so the Task's log can be replayed.
 _Avoid_: message, log line
