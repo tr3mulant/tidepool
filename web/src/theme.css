@@ -1,60 +1,77 @@
-/* Dark only. Every colour on the page is one of these semantic tokens. */
+/* Dark only. Every colour on the page is one of these semantic tokens; nothing else names a colour. */
 :root {
   color-scheme: dark;
-  --bg: #0d1117;
-  --surface: #161b22;
-  --text: #e6edf3;
-  --muted: #8b949e;
-  --accent: #2f81f7;
-  --status-starting: #8b949e;
-  --status-working: #2f81f7;
+  --bg: #14161a;
+  --surface: #1d2026;
+  --border: #2a2d33;
+  --selected: #232a3a;
+  --text: #d8dadf;
+  --muted: #8a8e97;
+  --accent: #7fa8f0;
+  --on-accent: #14161a;
+  /* Log lines: the agent's prose, its tool calls, plain output (`log`, `message`). */
+  --log-prose: #f0f1f4;
+  --log-tool: #b39df5;
+  --log-output: #7c818b;
+  --status-starting: #8a8e97;
+  --status-working: #7fa8f0;
   --status-pr_opened: #3fb950;
   --status-blocked: #d29922;
   --status-failed: #f85149;
   --status-cancelled: #6e7681;
 }
 
+* {
+  box-sizing: border-box;
+}
+
 body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-main {
-  padding: 16px;
+a {
+  color: var(--accent);
+}
+
+button,
+select,
+textarea,
+input {
+  font: inherit;
+}
+
+button,
+select,
+textarea {
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px 10px;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .muted {
   color: var(--muted);
 }
 
-.tasks {
-  border-collapse: collapse;
-  width: 100%;
+.error {
+  color: var(--status-failed);
+  white-space: pre-wrap;
 }
 
-.tasks th,
-.tasks td {
-  text-align: left;
-  padding: 4px 8px;
-}
-
-.tasks th {
-  color: var(--muted);
-  font-weight: normal;
-}
-
-.tasks a {
-  color: var(--accent);
-}
-
-.badge {
-  border: 1px solid currentColor;
-  border-radius: 4px;
-  padding: 0 6px;
-}
-
+/* Status colours: badges, dots, the result marker. */
 .status-starting { color: var(--status-starting); }
 .status-working { color: var(--status-working); }
 .status-pr_opened { color: var(--status-pr_opened); }
@@ -62,9 +79,179 @@ main {
 .status-failed { color: var(--status-failed); }
 .status-cancelled { color: var(--status-cancelled); }
 
-.send-bar {
-  padding: 12px 16px;
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 1px solid currentColor;
+  border-radius: 99px;
+  white-space: nowrap;
+}
+
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* Layout: repo column + main (header, body, send bar). */
+.app {
+  display: grid;
+  grid-template-columns: 260px 1fr;
+  height: 100vh;
+}
+
+aside {
+  overflow: auto;
+  padding: 8px 0;
   background: var(--surface);
+  border-right: 1px solid var(--border);
+}
+
+aside a {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+aside a[aria-current] {
+  background: var(--selected);
+}
+
+aside .repo {
+  padding: 6px 14px;
+  font-weight: 600;
+}
+
+aside .tab {
+  padding: 3px 14px 3px 28px;
+}
+
+aside .tab span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+header .counts {
+  margin-left: auto;
+  display: flex;
+  gap: 10px;
+}
+
+.body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+}
+
+.tasks {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.tasks th {
+  position: sticky;
+  top: 0;
+  background: var(--bg);
+  color: var(--muted);
+  font-weight: normal;
+  text-align: left;
+}
+
+.tasks th,
+.tasks td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tasks tbody tr {
+  cursor: pointer;
+}
+
+.tasks tbody tr:hover {
+  background: var(--selected);
+}
+
+.empty {
+  padding: 12px 14px;
+}
+
+/* The log: dark monospace terminal. */
+.log-tools {
+  display: flex;
+  gap: 12px;
+  padding: 4px 14px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.log {
+  flex: 1;
+  overflow: auto;
+  padding: 10px 14px;
+}
+
+.ev {
+  padding: 1px 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ts {
+  margin-right: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.ev-text { color: var(--log-prose); }
+.ev-toolCall { color: var(--log-tool); }
+.ev-output { color: var(--log-output); }
+.ev-output.level-warning { color: var(--status-blocked); }
+.ev-output.level-error { color: var(--status-failed); }
+
+.ev-marker {
+  margin-top: 6px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+  color: var(--muted);
+}
+
+.ev-result {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+}
+
+/* Send bar. */
+.send-bar {
+  padding: 10px 14px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
 }
 
 .send-row {
@@ -73,38 +260,36 @@ main {
   align-items: flex-end;
 }
 
-.send-row select,
-.send-row textarea,
-.send-row button {
-  font: inherit;
-  color: var(--text);
-  background: var(--bg);
-  border: 1px solid var(--muted);
-  border-radius: 4px;
-  padding: 6px 8px;
-}
-
 .send-row textarea {
   flex: 1;
   min-width: 0;
   resize: none;
   field-sizing: content;
   max-height: 40vh;
+  background: var(--bg);
 }
 
 .send-row button {
+  color: var(--on-accent);
   background: var(--accent);
   border-color: var(--accent);
-  cursor: pointer;
-}
-
-.send-row button:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 
 .send-bar .error {
   margin: 8px 0 0;
-  color: var(--status-failed);
-  white-space: pre-wrap;
+}
+
+@media (max-width: 700px) {
+  .app {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
+  }
+  aside {
+    max-height: 30vh;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .send-row {
+    flex-wrap: wrap;
+  }
 }

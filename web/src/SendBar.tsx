@@ -1,7 +1,19 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
+import type { Task } from "./tasks.ts";
 
-/** Target Repo dropdown + message box. A send creates an issue and a Task. */
-export function SendBar({ repos }: { repos: string[] }) {
+/**
+ * Target Repo dropdown + message box. A send creates an issue and a Task. The dropdown follows
+ * `selected` (the repo in view) but can be changed before sending.
+ */
+export function SendBar({
+  repos,
+  selected,
+  onSent,
+}: {
+  repos: string[];
+  selected: string;
+  onSent: (task: Task) => void;
+}) {
   const [repo, setRepo] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -9,9 +21,7 @@ export function SendBar({ repos }: { repos: string[] }) {
   const [busyTask, setBusyTask] = useState<number | null>(null);
   const [sending, setSending] = useState(false);
 
-  useEffect(() => {
-    setRepo((cur) => (repos.includes(cur) ? cur : repos[0] || ""));
-  }, [repos]);
+  useEffect(() => setRepo(selected), [selected]);
 
   async function send() {
     if (sending) return;
@@ -26,6 +36,7 @@ export function SendBar({ repos }: { repos: string[] }) {
       });
       if (res.ok) {
         setMessage("");
+        onSent(await res.json());
       } else {
         const body = await res.json().catch(() => ({}));
         setError(body.error ?? `${res.status} ${res.statusText}`);
@@ -70,7 +81,6 @@ export function SendBar({ repos }: { repos: string[] }) {
           {busyTask === null ? (
             error
           ) : (
-            // ponytail: links to the Task's row until the Task tabs exist.
             <>
               {repo} is busy: <a href={`#task-${busyTask}`}>Task {busyTask}</a>
             </>
