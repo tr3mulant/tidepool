@@ -8,7 +8,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use common::{Harness, get, send};
+use common::{Harness, authed, get, login, send};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
@@ -122,7 +122,12 @@ async fn cookie_is_secure_only_behind_an_https_proxy() {
 async fn api_without_a_valid_cookie_is_401() {
     let h = Harness::new();
     let d = h.start();
-    for uri in ["/api", "/api/tasks"] {
+    let post = Request::post("/api/tasks")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"repo":"acme/widgets","message":"hi"}"#))
+        .unwrap();
+    assert_eq!(send(&d.router(), post).await.0, StatusCode::UNAUTHORIZED);
+    for uri in ["/api", "/api/tasks", "/api/tasks/stream"] {
         assert_eq!(
             get(&d.router(), uri).await.0,
             StatusCode::UNAUTHORIZED,
@@ -138,9 +143,10 @@ async fn api_without_a_valid_cookie_is_401() {
             "{uri}"
         );
     }
-    drop(d);
-    let s = h.session().await;
-    assert_ne!(s.get("/api/tasks").await.0, StatusCode::UNAUTHORIZED);
+    assert_ne!(
+        get(&authed(&d).await, "/api/tasks").await.0,
+        StatusCode::UNAUTHORIZED
+    );
 }
 
 #[tokio::test]
@@ -160,10 +166,10 @@ async fn page_without_a_valid_cookie_gets_the_paste_token_form() {
 #[tokio::test]
 async fn deleting_the_token_and_restarting_logs_out_every_device() {
     let h = Harness::new();
-    let s = h.session().await;
-    let old_token = s.daemon.token.clone();
-    let old_cookie = s.cookie.clone();
-    drop(s);
+    let d = h.start();
+    let old_token = d.token.clone();
+    let old_cookie = login(&d.router(), &d.token).await;
+    drop(d);
 
     std::fs::remove_file(h.data.join("token")).unwrap();
     let d = h.start();

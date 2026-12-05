@@ -3,7 +3,7 @@ mod common;
 use std::os::unix::fs::PermissionsExt;
 
 use axum::http::StatusCode;
-use common::Harness;
+use common::{Harness, authed, get};
 
 fn stderr(out: &std::process::Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
@@ -68,8 +68,7 @@ fn restart_on_same_data_dir_reopens_the_store() {
 #[tokio::test]
 async fn serves_the_embedded_page() {
     let h = Harness::new();
-    let s = h.session().await;
-    let (status, body) = s.get("/").await;
+    let (status, body) = get(&authed(&h.start()).await, "/").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("<html"), "{body}");
 }

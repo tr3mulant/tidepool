@@ -6,14 +6,26 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
-use axum::Router;
+use axum::extract::State;
 use axum::http::{StatusCode, Uri, header};
 use axum::middleware::from_fn_with_state;
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use include_dir::{Dir, include_dir};
-use tidepool_core::{Config, Store};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::process::Stdio;
+use tidepool_core::{Config, Store, Task};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Child;
+use tokio::sync::broadcast;
+use tokio_stream::StreamExt;
+use tokio_stream::wrappers::BroadcastStream;
 
 mod auth;
 
@@ -30,11 +42,9 @@ pub struct Options {
 }
 
 pub struct Daemon {
-    pub config: Config,
     /// Setup token from `<data>/token`; `GET /login?token=…` logs a device in.
     pub token: String,
-    pub store: Store,
-    pub path: Option<OsString>,
+    shared: Arc<Shared>,
     /// Held for the daemon's lifetime; the OS releases it on exit or crash.
     _lock: File,
 }
@@ -60,20 +70,28 @@ impl Daemon {
         let token = load_token(&opts.data.join("token"))?;
         let store = Store::open(&opts.data.join("tidepool.db"))?;
         Ok(Daemon {
-            config,
             token,
-            store,
-            path: opts.path,
+            shared: Arc::new(Shared {
+                config,
+                store: Mutex::new(store),
+                path: opts.path,
+                tasks: broadcast::channel(256).0,
+            }),
             _lock: lock,
         })
     }
 
     /// Every route sits behind [`auth::require`]: add routes before the `.layer`.
     pub fn router(&self) -> Router {
-        Router::new().fallback(page).layer(from_fn_with_state(
-            auth::Auth::new(&self.token),
-            auth::require,
-        ))
+        Router::new()
+            .route("/api/tasks", post(create_task))
+            .route("/api/tasks/stream", get(task_stream))
+            .fallback(page)
+            .with_state(self.shared.clone())
+            .layer(from_fn_with_state(
+                auth::Auth::new(&self.token),
+                auth::require,
+            ))
     }
 }
 
@@ -104,6 +122,172 @@ fn load_token(path: &Path) -> Result<String> {
         }
         Err(e) => Err(e).with_context(|| format!("creating {}", path.display())),
     }
+}
+
+/// What request handlers share.
+struct Shared {
+    config: Config,
+    store: Mutex<Store>,
+    path: Option<OsString>,
+    /// Every Task change, as the whole Task. Send after the store write.
+    tasks: broadcast::Sender<Task>,
+}
+
+type App = State<Arc<Shared>>;
+
+fn error(status: StatusCode, msg: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": msg.into() }))).into_response()
+}
+
+#[derive(Deserialize)]
+struct NewTask {
+    repo: String,
+    message: String,
+}
+
+/// `POST /api/tasks`: the message becomes a `ready-for-agent` issue and a `starting` Task.
+async fn create_task(State(app): App, Json(req): Json<NewTask>) -> Response {
+    if !app.config.repos.contains(&req.repo) {
+        return error(
+            StatusCode::BAD_REQUEST,
+            format!("{} is not a Target Repo in the config", req.repo),
+        );
+    }
+    let title = tidepool_core::issue_title(&req.message);
+    if title.is_empty() {
+        return error(StatusCode::BAD_REQUEST, "message is empty");
+    }
+    let shared = app.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let issue =
+            tidepool_core::create_issue(shared.path.as_ref(), &req.repo, &title, &req.message)
+                .map_err(|e| error(StatusCode::BAD_GATEWAY, e))?;
+        let store = shared.store.lock().unwrap();
+        store
+            .insert_task(&req.repo, &issue, &title)
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))
+    })
+    .await
+    .expect("create_task panicked");
+    match result {
+        Ok(task) => {
+            let _ = app.tasks.send(task.clone()); // Err = no subscribers
+            start_captain(app, &task);
+            (StatusCode::CREATED, Json(task)).into_response()
+        }
+        Err(res) => res,
+    }
+}
+
+impl Shared {
+    /// Stores a Task's new status and broadcasts the whole Task.
+    fn set_status(&self, id: i64, status: &str, reason: Option<&str>, pr_url: Option<&str>) {
+        let res = self
+            .store
+            .lock()
+            .unwrap()
+            .set_status(id, status, reason, pr_url);
+        match res {
+            Ok(task) => {
+                let _ = self.tasks.send(task);
+            }
+            Err(e) => eprintln!("task {id}: storing status {status}: {e:#}"),
+        }
+    }
+}
+
+/// Spawns the Captain process for a `starting` Task and supervises it in the background.
+/// A spawn failure fails the Task.
+fn start_captain(app: Arc<Shared>, task: &Task) {
+    let factory = &app.config.factory;
+    let tsx = factory.join("node_modules/.bin/tsx");
+    let mut cmd = tokio::process::Command::new(&tsx);
+    cmd.args(["--env-file=.env", "src/main.ts", &task.repo])
+        .arg(task.issue.to_string())
+        .arg("--events")
+        .current_dir(factory)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        // ponytail: stderr dropped until #38 stores it as `log` Events.
+        .stderr(Stdio::null());
+    if let Some(p) = &app.path {
+        cmd.env("PATH", p);
+    }
+    match cmd.spawn() {
+        Ok(child) => {
+            tokio::spawn(supervise(app, task.id, child));
+        }
+        Err(e) => {
+            let reason = format!("could not start the Captain ({}): {e}", tsx.display());
+            app.set_status(task.id, "failed", Some(&reason), None);
+        }
+    }
+}
+
+/// Follows the Captain's JSONL stdout: first `text`/`toolCall` → `working`,
+/// `result` → its outcome. Nothing after the `result` (including the exit code) counts.
+async fn supervise(app: Arc<Shared>, id: i64, mut child: Child) {
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let (mut working, mut done) = (false, false);
+    while let Ok(Some(line)) = lines.next_line().await {
+        if done {
+            continue; // keep draining so the Captain never blocks on a full pipe
+        }
+        let Ok(event) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        match event["type"].as_str() {
+            Some("text" | "toolCall") if !working => {
+                working = true;
+                app.set_status(id, "working", None, None);
+            }
+            Some("result") => {
+                done = true;
+                let reason = event["reason"].as_str();
+                match event["outcome"].as_str() {
+                    Some(s @ ("pr_opened" | "blocked")) => {
+                        app.set_status(id, s, reason, event["pr"].as_str())
+                    }
+                    Some("failed") => app.set_status(
+                        id,
+                        "failed",
+                        Some(reason.unwrap_or("the Captain failed without a reason")),
+                        None,
+                    ),
+                    other => app.set_status(
+                        id,
+                        "failed",
+                        Some(&format!("unknown result outcome {other:?}")),
+                        None,
+                    ),
+                }
+            }
+            _ => {}
+        }
+    }
+    let _ = child.wait().await;
+}
+
+/// `GET /api/tasks/stream`:`snapshot {repos, tasks}`, then `task {…}` on every change.
+async fn task_stream(State(app): App) -> Response {
+    // Subscribe before reading, so no change falls between the snapshot and the live feed.
+    let live = BroadcastStream::new(app.tasks.subscribe());
+    let tasks = match app.store.lock().unwrap().tasks() {
+        Ok(t) => t,
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    };
+    let snapshot = Event::default()
+        .event("snapshot")
+        .json_data(json!({ "repos": app.config.repos, "tasks": tasks }));
+    // A lagging client would miss changes: end its stream instead; its reconnect
+    // gets a fresh snapshot.
+    let live = live
+        .map_while(Result::ok)
+        .map(|t| Event::default().event("task").json_data(t));
+    Sse::new(tokio_stream::once(snapshot).chain(live))
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 /// Serves the embedded page; unknown paths get `index.html`.

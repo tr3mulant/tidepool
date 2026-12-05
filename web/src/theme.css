@@ -28,3 +28,83 @@ main {
 .muted {
   color: var(--muted);
 }
+
+.tasks {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.tasks th,
+.tasks td {
+  text-align: left;
+  padding: 4px 8px;
+}
+
+.tasks th {
+  color: var(--muted);
+  font-weight: normal;
+}
+
+.tasks a {
+  color: var(--accent);
+}
+
+.badge {
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  padding: 0 6px;
+}
+
+.status-starting { color: var(--status-starting); }
+.status-working { color: var(--status-working); }
+.status-pr_opened { color: var(--status-pr_opened); }
+.status-blocked { color: var(--status-blocked); }
+.status-failed { color: var(--status-failed); }
+.status-cancelled { color: var(--status-cancelled); }
+
+.send-bar {
+  padding: 12px 16px;
+  background: var(--surface);
+}
+
+.send-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.send-row select,
+.send-row textarea,
+.send-row button {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--muted);
+  border-radius: 4px;
+  padding: 6px 8px;
+}
+
+.send-row textarea {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  field-sizing: content;
+  max-height: 40vh;
+}
+
+.send-row button {
+  background: var(--accent);
+  border-color: var(--accent);
+  cursor: pointer;
+}
+
+.send-row button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.send-bar .error {
+  margin: 8px 0 0;
+  color: var(--status-failed);
+  white-space: pre-wrap;
+}

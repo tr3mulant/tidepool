@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{HeaderValue, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use tempfile::TempDir;
 use tidepoold::{Daemon, Options};
@@ -190,39 +190,79 @@ pub async fn login(router: &Router, token: &str) -> String {
     set.split(';').next().unwrap().to_string()
 }
 
-/// A started daemon plus a logged-in device. Use for every authenticated request:
-/// `let s = h.session().await; s.get("/api/...").await`.
-pub struct Session {
-    pub daemon: Daemon,
-    pub router: Router,
-    /// `tidepool=<hmac>`, ready for a `Cookie` header.
-    pub cookie: String,
+/// `d.router()` as a logged-in device: logs in via `/login`, then adds the session
+/// cookie to every request. Use it for all API/page tests:
+/// `let r = authed(&h.start()).await; send(&r, req).await`.
+pub async fn authed(d: &Daemon) -> Router {
+    let cookie = HeaderValue::from_str(&login(&d.router(), &d.token).await).unwrap();
+    d.router().layer(axum::middleware::map_request(
+        move |mut req: Request<Body>| {
+            let cookie = cookie.clone();
+            async move {
+                req.headers_mut().insert(header::COOKIE, cookie);
+                req
+            }
+        },
+    ))
 }
 
-impl Harness {
-    /// Start the daemon and log in with its setup token.
-    pub async fn session(&self) -> Session {
-        let daemon = self.start();
-        let router = daemon.router();
-        let cookie = login(&router, &daemon.token).await;
-        Session {
-            daemon,
-            router,
-            cookie,
-        }
+/// An open SSE response, read one frame at a time.
+pub struct Sse {
+    body: Body,
+    buf: String,
+}
+
+/// One SSE frame: its `event:` name and `data:` parsed as JSON.
+#[derive(Debug)]
+pub struct Frame {
+    pub event: String,
+    pub data: serde_json::Value,
+}
+
+/// Open an SSE stream; panics unless it answers 200 `text/event-stream`.
+pub async fn sse(router: &Router, uri: &str) -> Sse {
+    let req = Request::get(uri).body(Body::empty()).unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "{uri}");
+    let ct = res.headers()["content-type"].to_str().unwrap();
+    assert!(ct.starts_with("text/event-stream"), "{uri}: {ct}");
+    Sse {
+        body: res.into_body(),
+        buf: String::new(),
     }
 }
 
-impl Session {
-    /// [`send`] with the session cookie added.
-    pub async fn send(&self, mut req: Request<Body>) -> (StatusCode, String) {
-        req.headers_mut()
-            .insert(header::COOKIE, self.cookie.parse().unwrap());
-        send(&self.router, req).await
-    }
-
-    pub async fn get(&self, uri: &str) -> (StatusCode, String) {
-        self.send(Request::get(uri).body(Body::empty()).unwrap())
+impl Sse {
+    /// The next frame (comments/keep-alives skipped). Panics after 5 s or if the stream ends.
+    pub async fn next(&mut self) -> Frame {
+        tokio::time::timeout(std::time::Duration::from_secs(5), self.read())
             .await
+            .expect("no SSE frame within 5 s")
+            .expect("SSE stream ended")
+    }
+
+    /// The next frame, or `None` once the stream has ended.
+    pub async fn read(&mut self) -> Option<Frame> {
+        loop {
+            while let Some(i) = self.buf.find("\n\n") {
+                let raw: String = self.buf.drain(..i + 2).collect();
+                let (mut event, mut data) = (String::from("message"), Vec::new());
+                for line in raw.lines() {
+                    if let Some(v) = line.strip_prefix("event:") {
+                        event = v.trim_start().to_string();
+                    } else if let Some(v) = line.strip_prefix("data:") {
+                        data.push(v.strip_prefix(' ').unwrap_or(v));
+                    }
+                }
+                if !data.is_empty() {
+                    let data = serde_json::from_str(&data.join("\n")).unwrap();
+                    return Some(Frame { event, data });
+                }
+            }
+            let frame = self.body.frame().await?.unwrap();
+            if let Ok(bytes) = frame.into_data() {
+                self.buf.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
     }
 }

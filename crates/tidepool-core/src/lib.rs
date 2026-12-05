@@ -1,9 +1,11 @@
 //! Tasks, Captain supervision, the Event store and GitHub calls. No web framework here.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// `tidepool.toml`. Read once at startup.
 #[derive(Debug, Clone, Deserialize)]
@@ -66,4 +68,123 @@ impl Store {
         }
         Ok(Store { conn })
     }
+
+    /// Stores a new Task in `starting` for a freshly created issue.
+    pub fn insert_task(&self, repo: &str, issue: &Issue, title: &str) -> Result<Task> {
+        Ok(self.conn.query_row(
+            "INSERT INTO tasks (repo, issue, issue_url, title, status, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'starting',
+                     strftime('%Y-%m-%dT%H:%M:%fZ'), strftime('%Y-%m-%dT%H:%M:%fZ'))
+             RETURNING id, repo, issue, issue_url, title, status, reason, pr_url, created_at, updated_at",
+            (repo, issue.number, &issue.url, title),
+            task_row,
+        )?)
+    }
+
+    /// Sets a Task's status, `reason` and `pr_url`; returns the updated Task.
+    pub fn set_status(
+        &self,
+        id: i64,
+        status: &str,
+        reason: Option<&str>,
+        pr_url: Option<&str>,
+    ) -> Result<Task> {
+        Ok(self.conn.query_row(
+            "UPDATE tasks SET status = ?2, reason = ?3, pr_url = ?4,
+                              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ')
+             WHERE id = ?1
+             RETURNING id, repo, issue, issue_url, title, status, reason, pr_url, created_at, updated_at",
+            (id, status, reason, pr_url),
+            task_row,
+        )?)
+    }
+
+    /// Every Task, oldest first.
+    pub fn tasks(&self) -> Result<Vec<Task>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, repo, issue, issue_url, title, status, reason, pr_url, created_at, updated_at
+             FROM tasks ORDER BY id",
+        )?;
+        let tasks = stmt
+            .query_map((), task_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(tasks)
+    }
+}
+
+/// A Task from a row of `id, repo, issue, issue_url, title, status, reason, pr_url, created_at, updated_at`.
+fn task_row(r: &rusqlite::Row) -> rusqlite::Result<Task> {
+    Ok(Task {
+        id: r.get(0)?,
+        repo: r.get(1)?,
+        issue: r.get(2)?,
+        issue_url: r.get(3)?,
+        title: r.get(4)?,
+        status: r.get(5)?,
+        reason: r.get(6)?,
+        pr_url: r.get(7)?,
+        created_at: r.get(8)?,
+        updated_at: r.get(9)?,
+    })
+}
+
+/// A Task as the page sees it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Task {
+    pub id: i64,
+    pub repo: String,
+    pub issue: u64,
+    pub issue_url: String,
+    pub title: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Issue title for a message: its first non-blank line, cut to GitHub's 256-char limit.
+pub fn issue_title(message: &str) -> String {
+    let line = message.lines().map(str::trim).find(|l| !l.is_empty());
+    line.unwrap_or_default().chars().take(256).collect()
+}
+
+pub struct Issue {
+    pub number: u64,
+    pub url: String,
+}
+
+/// `gh issue create` labelled `ready-for-agent`. `path` is PATH for `gh` (`None` inherits).
+/// On failure the error is gh's stderr (or what went wrong running it).
+pub fn create_issue(
+    path: Option<&OsString>,
+    repo: &str,
+    title: &str,
+    body: &str,
+) -> std::result::Result<Issue, String> {
+    let mut cmd = Command::new("gh");
+    cmd.args([
+        "issue", "create", "--repo", repo, "--title", title, "--body", body,
+    ])
+    .args(["--label", "ready-for-agent"]);
+    if let Some(p) = path {
+        cmd.env("PATH", p);
+    }
+    let out = cmd.output().map_err(|e| format!("running gh: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            format!("gh {}", out.status)
+        } else {
+            err
+        });
+    }
+    // gh prints the new issue's URL as its last line.
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let url = stdout.lines().last().unwrap_or_default().trim().to_string();
+    let number = url.rsplit('/').next().and_then(|n| n.parse().ok());
+    let number = number.ok_or_else(|| format!("gh printed no issue URL: {stdout:?}"))?;
+    Ok(Issue { number, url })
 }

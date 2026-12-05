@@ -11,10 +11,14 @@ hmac = "0.12"
 sha2 = "0.10"
 clap = { version = "4", features = ["derive"] }
 include_dir = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tidepool-core = { path = "../tidepool-core" }
 tokio = { version = "1", features = ["full"] }
+tokio-stream = { version = "0.1.19", features = ["sync"] }
 
 [dev-dependencies]
 http-body-util = "0.1"
+serde_json = "1"
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
