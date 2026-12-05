@@ -5,6 +5,8 @@ export function SendBar({ repos }: { repos: string[] }) {
   const [repo, setRepo] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  // The running Task when the repo is busy (409), for the error's link.
+  const [busyTask, setBusyTask] = useState<number | null>(null);
   const [sending, setSending] = useState(false);
 
   useEffect(() => {
@@ -15,6 +17,7 @@ export function SendBar({ repos }: { repos: string[] }) {
     if (sending) return;
     setSending(true);
     setError("");
+    setBusyTask(null);
     try {
       const res = await fetch("/api/tasks", {
         method: "POST",
@@ -26,6 +29,7 @@ export function SendBar({ repos }: { repos: string[] }) {
       } else {
         const body = await res.json().catch(() => ({}));
         setError(body.error ?? `${res.status} ${res.statusText}`);
+        if (typeof body.task === "number") setBusyTask(body.task);
       }
     } catch (e) {
       setError(String(e));
@@ -63,7 +67,14 @@ export function SendBar({ repos }: { repos: string[] }) {
       </div>
       {error && (
         <p className="error" role="alert">
-          {error}
+          {busyTask === null ? (
+            error
+          ) : (
+            // ponytail: links to the Task's row until the Task tabs exist.
+            <>
+              {repo} is busy: <a href={`#task-${busyTask}`}>Task {busyTask}</a>
+            </>
+          )}
         </p>
       )}
     </div>

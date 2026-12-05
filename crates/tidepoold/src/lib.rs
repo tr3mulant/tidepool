@@ -1,5 +1,6 @@
 //! The daemon: startup sequence and a thin axum layer over `tidepool-core`.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read, Write};
@@ -76,6 +77,7 @@ impl Daemon {
                 store: Mutex::new(store),
                 path: opts.path,
                 tasks: broadcast::channel(256).0,
+                busy: Mutex::default(),
             }),
             _lock: lock,
         })
@@ -131,6 +133,9 @@ struct Shared {
     path: Option<OsString>,
     /// Every Task change, as the whole Task. Send after the store write.
     tasks: broadcast::Sender<Task>,
+    /// Reserved Target Repos → their running Task (`None` while it is being created).
+    /// Not persisted: Captains die with the daemon.
+    busy: Mutex<HashMap<String, Option<i64>>>,
 }
 
 type App = State<Arc<Shared>>;
@@ -157,29 +162,57 @@ async fn create_task(State(app): App, Json(req): Json<NewTask>) -> Response {
     if title.is_empty() {
         return error(StatusCode::BAD_REQUEST, "message is empty");
     }
-    let shared = app.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        let issue =
-            tidepool_core::create_issue(shared.path.as_ref(), &req.repo, &title, &req.message)
-                .map_err(|e| error(StatusCode::BAD_GATEWAY, e))?;
-        let store = shared.store.lock().unwrap();
-        store
-            .insert_task(&req.repo, &issue, &title)
-            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))
+    {
+        let mut busy = app.busy.lock().unwrap();
+        if let Some(running) = busy.get(&req.repo) {
+            let msg = match running {
+                Some(id) => format!("{} is busy: Task {id}", req.repo),
+                None => format!("{} is busy: a Task is being created", req.repo),
+            };
+            let body = json!({ "error": msg, "task": running });
+            return (StatusCode::CONFLICT, Json(body)).into_response();
+        }
+        busy.insert(req.repo.clone(), None);
+    }
+    // Spawned, not awaited in place: a client that hangs up must not leave the repo
+    // reserved or a Task without its Captain.
+    tokio::spawn(async move {
+        let shared = app.clone();
+        let repo = req.repo.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let issue =
+                tidepool_core::create_issue(shared.path.as_ref(), &req.repo, &title, &req.message)
+                    .map_err(|e| error(StatusCode::BAD_GATEWAY, e))?;
+            let store = shared.store.lock().unwrap();
+            store
+                .insert_task(&req.repo, &issue, &title)
+                .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))
+        })
+        .await
+        .expect("create_task panicked");
+        match result {
+            Ok(task) => {
+                app.busy.lock().unwrap().insert(repo, Some(task.id));
+                let _ = app.tasks.send(task.clone()); // Err = no subscribers
+                start_captain(app, &task);
+                (StatusCode::CREATED, Json(task)).into_response()
+            }
+            Err(res) => {
+                app.release(&repo);
+                res
+            }
+        }
     })
     .await
-    .expect("create_task panicked");
-    match result {
-        Ok(task) => {
-            let _ = app.tasks.send(task.clone()); // Err = no subscribers
-            start_captain(app, &task);
-            (StatusCode::CREATED, Json(task)).into_response()
-        }
-        Err(res) => res,
-    }
+    .expect("create_task panicked")
 }
 
 impl Shared {
+    /// Frees a Target Repo for its next Task.
+    fn release(&self, repo: &str) {
+        self.busy.lock().unwrap().remove(repo);
+    }
+
     /// Stores a Task's new status and broadcasts the whole Task.
     fn set_status(&self, id: i64, status: &str, reason: Option<&str>, pr_url: Option<&str>) {
         let res = self
@@ -216,18 +249,20 @@ fn start_captain(app: Arc<Shared>, task: &Task) {
     }
     match cmd.spawn() {
         Ok(child) => {
-            tokio::spawn(supervise(app, task.id, child));
+            tokio::spawn(supervise(app, task.clone(), child));
         }
         Err(e) => {
             let reason = format!("could not start the Captain ({}): {e}", tsx.display());
             app.set_status(task.id, "failed", Some(&reason), None);
+            app.release(&task.repo);
         }
     }
 }
 
 /// Follows the Captain's JSONL stdout: first `text`/`toolCall` → `working`,
 /// `result` → its outcome. Nothing after the `result` (including the exit code) counts.
-async fn supervise(app: Arc<Shared>, id: i64, mut child: Child) {
+async fn supervise(app: Arc<Shared>, task: Task, mut child: Child) {
+    let id = task.id;
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let (mut working, mut done) = (false, false);
     while let Ok(Some(line)) = lines.next_line().await {
@@ -267,6 +302,7 @@ async fn supervise(app: Arc<Shared>, id: i64, mut child: Child) {
         }
     }
     let _ = child.wait().await;
+    app.release(&task.repo);
 }
 
 /// `GET /api/tasks/stream`:`snapshot {repos, tasks}`, then `task {…}` on every change.
