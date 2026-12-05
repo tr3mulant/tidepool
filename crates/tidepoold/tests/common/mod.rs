@@ -75,6 +75,7 @@ impl Harness {
             config: self.config.clone(),
             data: self.data.clone(),
             path: Some(self.path()),
+            cancel_grace: std::time::Duration::from_secs(30),
         }
     }
 
@@ -83,9 +84,17 @@ impl Harness {
     /// lock fd until it execs, so an immediate in-process restart can briefly see
     /// "another tidepoold". (Real restarts are new processes; they never hit this.)
     pub fn start(&self) -> Daemon {
+        self.start_with(|_| {})
+    }
+
+    /// [`Harness::start`] with [`Harness::options`] adjusted first,
+    /// e.g. `h.start_with(|o| o.cancel_grace = Duration::from_millis(200))`.
+    pub fn start_with(&self, adjust: impl Fn(&mut Options)) -> Daemon {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         loop {
-            match Daemon::start(self.options()) {
+            let mut opts = self.options();
+            adjust(&mut opts);
+            match Daemon::start(opts) {
                 Ok(d) => return d,
                 Err(e)
                     if e.to_string().contains("another tidepoold")

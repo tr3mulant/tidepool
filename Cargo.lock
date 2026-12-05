@@ -873,6 +873,7 @@ dependencies = [
  "hmac",
  "http-body-util",
  "include_dir",
+ "libc",
  "serde",
  "serde_json",
  "sha2",

@@ -9,6 +9,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use axum::extract::{self, State};
@@ -41,6 +42,8 @@ pub struct Options {
     pub data: PathBuf,
     /// PATH for child processes (`gh`, the Captain). `None` inherits the daemon's.
     pub path: Option<OsString>,
+    /// How long a cancelled Captain gets between SIGTERM and SIGKILL (30 s in production).
+    pub cancel_grace: Duration,
 }
 
 pub struct Daemon {
@@ -81,6 +84,8 @@ impl Daemon {
                 tasks: broadcast::channel(256).0,
                 busy: Mutex::default(),
                 events: broadcast::channel(1024).0,
+                captains: Mutex::default(),
+                cancel_grace: opts.cancel_grace,
             }),
             _lock: lock,
         })
@@ -92,6 +97,7 @@ impl Daemon {
             .route("/api/tasks", post(create_task))
             .route("/api/tasks/stream", get(task_stream))
             .route("/api/tasks/{id}/events", get(task_events))
+            .route("/api/tasks/{id}/cancel", post(cancel_task))
             .fallback(page)
             .with_state(self.shared.clone())
             .layer(from_fn_with_state(
@@ -99,6 +105,22 @@ impl Daemon {
                 auth::require,
             ))
     }
+}
+
+/// Graceful stop: Captains die with the daemon.
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        for c in self.shared.captains.lock().unwrap().values() {
+            signal_group(c.pgid, libc::SIGTERM);
+        }
+    }
+}
+
+/// Signals a Captain's whole process group: tsx and the node child it runs.
+/// Never the tsx pid alone: a killed tsx leaves its child running.
+fn signal_group(pgid: i32, sig: i32) {
+    // SAFETY: kill(2) has no memory-safety preconditions.
+    unsafe { libc::kill(-pgid, sig) };
 }
 
 /// Fails, naming what's missing, unless a Captain could run: the factory checkout
@@ -179,6 +201,15 @@ struct Shared {
     busy: Mutex<HashMap<String, Option<i64>>>,
     /// Every new Event, as `(task id, Event as the page sees it)`. Send after the store write.
     events: broadcast::Sender<(i64, Value)>,
+    /// Running Captain processes by Task id. Removed once the process has exited.
+    captains: Mutex<HashMap<i64, Captain>>,
+    cancel_grace: Duration,
+}
+
+struct Captain {
+    /// = the tsx pid (`process_group(0)`).
+    pgid: i32,
+    cancelled: bool,
 }
 
 type App = State<Arc<Shared>>;
@@ -307,8 +338,24 @@ fn start_captain(app: Arc<Shared>, task: &Task) {
     if let Some(p) = &app.path {
         cmd.env("PATH", p);
     }
+    // SAFETY: prctl is async-signal-safe. PDEATHSIG fires when the spawning *thread*
+    // exits: this runs on a runtime worker, never on a short-lived `spawn_blocking` thread.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     match cmd.spawn() {
         Ok(child) => {
+            let pgid = child.id().expect("not yet waited") as i32;
+            let captain = Captain {
+                pgid,
+                cancelled: false,
+            };
+            app.captains.lock().unwrap().insert(task.id, captain);
             tokio::spawn(supervise(app, task.clone(), child));
         }
         Err(e) => {
@@ -385,7 +432,18 @@ async fn supervise(app: Arc<Shared>, task: Task, mut child: Child) {
         }
     }
     let status = child.wait().await;
-    if !done {
+    // ponytail: the pgid stays in the map until here, so a cancel landing between the
+    // reap and this removal signals a group that may be gone (ESRCH, harmless) — pid
+    // reuse within that instant is the ceiling.
+    let captain = app.captains.lock().unwrap().remove(&id);
+    if done {
+        // The Captain's own result stands, even if it arrived during a cancel's grace.
+    } else if captain.is_some_and(|c| c.cancelled) {
+        let reason = "cancelled by the developer";
+        let event = json!({"type": "result", "outcome": "cancelled", "reason": reason});
+        app.log(id, event.as_object().unwrap());
+        app.set_status(id, "cancelled", Some(reason), None);
+    } else {
         let how = match status {
             Ok(s) => match (s.code(), s.signal()) {
                 (Some(c), _) => c.to_string(),
@@ -397,6 +455,39 @@ async fn supervise(app: Arc<Shared>, task: Task, mut child: Child) {
         app.fail(id, &format!("exited {how} without a result"));
     }
     app.release(&task.repo);
+}
+
+/// `POST /api/tasks/{id}/cancel`: SIGTERM to the Captain's process group, SIGKILL after
+/// the grace period. The Task turns `cancelled` once the process has exited.
+async fn cancel_task(State(app): App, extract::Path(id): extract::Path<i64>) -> Response {
+    let task = match app.store.lock().unwrap().task(id) {
+        Ok(Some(t)) => t,
+        Ok(None) => return error(StatusCode::NOT_FOUND, format!("no Task {id}")),
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    };
+    let ended = || error(StatusCode::CONFLICT, format!("Task {id} has ended"));
+    if !matches!(task.status.as_str(), "starting" | "working") {
+        return ended();
+    }
+    let pgid = {
+        let mut captains = app.captains.lock().unwrap();
+        let Some(c) = captains.get_mut(&id) else {
+            return ended();
+        };
+        if c.cancelled {
+            return StatusCode::ACCEPTED.into_response();
+        }
+        c.cancelled = true;
+        c.pgid
+    };
+    signal_group(pgid, libc::SIGTERM);
+    tokio::spawn(async move {
+        tokio::time::sleep(app.cancel_grace).await;
+        if app.captains.lock().unwrap().contains_key(&id) {
+            signal_group(pgid, libc::SIGKILL);
+        }
+    });
+    StatusCode::ACCEPTED.into_response()
 }
 
 /// `GET /api/tasks/stream`:`snapshot {repos, tasks}`, then `task {…}` on every change.
