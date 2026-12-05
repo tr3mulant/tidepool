@@ -11,7 +11,7 @@ A GitHub repo, named `owner/repo`, that tidepool runs Captains against. Same mea
 _Avoid_: project, target, client repo, harbor
 
 **Task**:
-One unit of work that starts from a chat message, tracked from creation to an outcome by its status.
+One unit of work that starts from a chat message and is carried out by one Captain, tracked by its status until it ends: done, failed or cancelled.
 _Avoid_: job, run, ticket
 
 **Event**:
@@ -25,7 +25,7 @@ The long-lived LLM agent for one Target Repo that the user chats with, and that 
 _Avoid_: orchestrator, coordinator, admiral
 
 **Captain**:
-The sandboxed agent that carries out one Task, and that the user can talk to while it works.
+The sandboxed agent that carries out one Task, and that the user can talk to until that Task ends.
 _Avoid_: worker, agent, runner, box, mariner
 
 **Lookout**:
