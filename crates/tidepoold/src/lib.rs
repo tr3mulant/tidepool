@@ -1,17 +1,21 @@
 //! The daemon: startup sequence and a thin axum layer over `tidepool-core`.
 
 use std::ffi::OsString;
-use std::fs::{DirBuilder, File, TryLockError};
+use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, SocketAddr};
-use std::os::unix::fs::DirBuilderExt;
-use std::path::PathBuf;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use axum::Router;
 use axum::http::{StatusCode, Uri, header};
+use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
 use include_dir::{Dir, include_dir};
 use tidepool_core::{Config, Store};
+
+mod auth;
 
 /// Port used when `--listen` names no port.
 pub const DEFAULT_PORT: u16 = 7323;
@@ -27,6 +31,8 @@ pub struct Options {
 
 pub struct Daemon {
     pub config: Config,
+    /// Setup token from `<data>/token`; `GET /login?token=…` logs a device in.
+    pub token: String,
     pub store: Store,
     pub path: Option<OsString>,
     /// Held for the daemon's lifetime; the OS releases it on exit or crash.
@@ -51,17 +57,52 @@ impl Daemon {
             ),
             Err(TryLockError::Error(e)) => return Err(e).context("locking data dir"),
         }
+        let token = load_token(&opts.data.join("token"))?;
         let store = Store::open(&opts.data.join("tidepool.db"))?;
         Ok(Daemon {
             config,
+            token,
             store,
             path: opts.path,
             _lock: lock,
         })
     }
 
+    /// Every route sits behind [`auth::require`]: add routes before the `.layer`.
     pub fn router(&self) -> Router {
-        Router::new().fallback(page)
+        Router::new().fallback(page).layer(from_fn_with_state(
+            auth::Auth::new(&self.token),
+            auth::require,
+        ))
+    }
+}
+
+/// Reads the setup token, creating a random one (0600) on first start.
+fn load_token(path: &Path) -> Result<String> {
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+    {
+        Ok(mut f) => {
+            let mut bytes = [0u8; 32];
+            File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+            let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            f.write_all(token.as_bytes())?;
+            Ok(token)
+        }
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            let token = std::fs::read_to_string(path)?.trim().to_string();
+            if token.is_empty() {
+                bail!(
+                    "{} is empty; delete it and restart to make a new one",
+                    path.display()
+                );
+            }
+            Ok(token)
+        }
+        Err(e) => Err(e).with_context(|| format!("creating {}", path.display())),
     }
 }
 

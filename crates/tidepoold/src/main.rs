@@ -28,7 +28,9 @@ async fn main() -> Result<()> {
         path: None,
     })?;
     let listener = tokio::net::TcpListener::bind(cli.listen).await?;
-    println!("tidepoold listening on http://{}/", listener.local_addr()?);
+    let addr = listener.local_addr()?;
+    println!("tidepoold listening on http://{addr}/");
+    println!("log in: http://{addr}/login?token={}", daemon.token);
     axum::serve(listener, daemon.router()).await?;
     Ok(())
 }

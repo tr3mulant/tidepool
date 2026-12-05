@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use tempfile::TempDir;
 use tidepoold::{Daemon, Options};
@@ -70,8 +70,24 @@ impl Harness {
         }
     }
 
+    /// Start an in-process daemon. Retries the data-dir lock for up to 1 s: a child
+    /// that another test thread is forking holds a copy of a just-dropped daemon's
+    /// lock fd until it execs, so an immediate in-process restart can briefly see
+    /// "another tidepoold". (Real restarts are new processes; they never hit this.)
     pub fn start(&self) -> Daemon {
-        Daemon::start(self.options()).unwrap()
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        loop {
+            match Daemon::start(self.options()) {
+                Ok(d) => return d,
+                Err(e)
+                    if e.to_string().contains("another tidepoold")
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10))
+                }
+                Err(e) => panic!("{e:#}"),
+            }
+        }
     }
 
     /// PATH with the fake `gh` first. Pass to child processes instead of mutating
@@ -161,4 +177,52 @@ pub async fn send(router: &Router, req: Request<Body>) -> (StatusCode, String) {
 
 pub async fn get(router: &Router, uri: &str) -> (StatusCode, String) {
     send(router, Request::get(uri).body(Body::empty()).unwrap()).await
+}
+
+/// Log in with `token` via `GET /login`; returns the `name=value` pair to send as `Cookie`.
+pub async fn login(router: &Router, token: &str) -> String {
+    let req = Request::get(format!("/login?token={token}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::SEE_OTHER, "login refused");
+    let set = res.headers()[header::SET_COOKIE].to_str().unwrap();
+    set.split(';').next().unwrap().to_string()
+}
+
+/// A started daemon plus a logged-in device. Use for every authenticated request:
+/// `let s = h.session().await; s.get("/api/...").await`.
+pub struct Session {
+    pub daemon: Daemon,
+    pub router: Router,
+    /// `tidepool=<hmac>`, ready for a `Cookie` header.
+    pub cookie: String,
+}
+
+impl Harness {
+    /// Start the daemon and log in with its setup token.
+    pub async fn session(&self) -> Session {
+        let daemon = self.start();
+        let router = daemon.router();
+        let cookie = login(&router, &daemon.token).await;
+        Session {
+            daemon,
+            router,
+            cookie,
+        }
+    }
+}
+
+impl Session {
+    /// [`send`] with the session cookie added.
+    pub async fn send(&self, mut req: Request<Body>) -> (StatusCode, String) {
+        req.headers_mut()
+            .insert(header::COOKIE, self.cookie.parse().unwrap());
+        send(&self.router, req).await
+    }
+
+    pub async fn get(&self, uri: &str) -> (StatusCode, String) {
+        self.send(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+    }
 }
