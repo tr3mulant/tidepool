@@ -790,6 +790,8 @@ dependencies = [
  "clap",
  "http-body-util",
  "include_dir",
+ "serde",
+ "serde_json",
  "tempfile",
  "tidepool-core",
  "tokio",

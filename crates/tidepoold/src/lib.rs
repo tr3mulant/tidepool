@@ -5,12 +5,17 @@ use std::fs::{DirBuilder, File, TryLockError};
 use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
-use axum::Router;
+use axum::extract::State;
 use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use include_dir::{Dir, include_dir};
+use serde::Deserialize;
+use serde_json::json;
 use tidepool_core::{Config, Store};
 
 /// Port used when `--listen` names no port.
@@ -26,9 +31,7 @@ pub struct Options {
 }
 
 pub struct Daemon {
-    pub config: Config,
-    pub store: Store,
-    pub path: Option<OsString>,
+    shared: Arc<Shared>,
     /// Held for the daemon's lifetime; the OS releases it on exit or crash.
     _lock: File,
 }
@@ -53,15 +56,75 @@ impl Daemon {
         }
         let store = Store::open(&opts.data.join("tidepool.db"))?;
         Ok(Daemon {
-            config,
-            store,
-            path: opts.path,
+            shared: Arc::new(Shared {
+                config,
+                store: Mutex::new(store),
+                path: opts.path,
+            }),
             _lock: lock,
         })
     }
 
     pub fn router(&self) -> Router {
-        Router::new().fallback(page)
+        Router::new()
+            .route("/api/repos", get(repos))
+            .route("/api/tasks", post(create_task))
+            .fallback(page)
+            .with_state(self.shared.clone())
+    }
+}
+
+/// What request handlers share.
+struct Shared {
+    config: Config,
+    store: Mutex<Store>,
+    path: Option<OsString>,
+}
+
+type App = State<Arc<Shared>>;
+
+fn error(status: StatusCode, msg: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": msg.into() }))).into_response()
+}
+
+/// The Target Repos from config, for the page's dropdown.
+async fn repos(State(app): App) -> Json<Vec<String>> {
+    Json(app.config.repos.clone())
+}
+
+#[derive(Deserialize)]
+struct NewTask {
+    repo: String,
+    message: String,
+}
+
+/// `POST /api/tasks`: the message becomes a `ready-for-agent` issue and a `starting` Task.
+async fn create_task(State(app): App, Json(req): Json<NewTask>) -> Response {
+    if !app.config.repos.contains(&req.repo) {
+        return error(
+            StatusCode::BAD_REQUEST,
+            format!("{} is not a Target Repo in the config", req.repo),
+        );
+    }
+    let title = tidepool_core::issue_title(&req.message);
+    if title.is_empty() {
+        return error(StatusCode::BAD_REQUEST, "message is empty");
+    }
+    let shared = app.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let issue =
+            tidepool_core::create_issue(shared.path.as_ref(), &req.repo, &title, &req.message)
+                .map_err(|e| error(StatusCode::BAD_GATEWAY, e))?;
+        let store = shared.store.lock().unwrap();
+        store
+            .insert_task(&req.repo, &issue, &title)
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))
+    })
+    .await
+    .expect("create_task panicked");
+    match result {
+        Ok(task) => (StatusCode::CREATED, Json(task)).into_response(),
+        Err(res) => res,
     }
 }
 

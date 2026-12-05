@@ -1,13 +1,16 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./theme.css";
+import { SendBar } from "./SendBar";
 
 function App() {
   return (
-    <main>
-      <h1>tidepool</h1>
-      <p className="muted">Placeholder page.</p>
-    </main>
+    <>
+      <main>
+        <h1>tidepool</h1>
+      </main>
+      <SendBar />
+    </>
   );
 }
 
