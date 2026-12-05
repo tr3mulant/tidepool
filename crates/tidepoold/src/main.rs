@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
+use tokio::signal::unix::{SignalKind, signal};
 use tidepoold::{Daemon, Options, parse_listen};
 
 #[derive(Parser)]
@@ -26,11 +27,19 @@ async fn main() -> Result<()> {
         config: cli.config,
         data: cli.data,
         path: None,
+        cancel_grace: std::time::Duration::from_secs(30),
     })?;
     let listener = tokio::net::TcpListener::bind(cli.listen).await?;
     let addr = listener.local_addr()?;
     println!("tidepoold listening on http://{addr}/");
     println!("log in: http://{addr}/login?token={}", daemon.token);
-    axum::serve(listener, daemon.router()).await?;
+    let mut term = signal(SignalKind::terminate())?;
+    tokio::select! {
+        r = axum::serve(listener, daemon.router()) => r?,
+        _ = term.recv() => {}
+        _ = tokio::signal::ctrl_c() => {}
+    }
+    // Dropping the daemon sends SIGTERM to every Captain process group.
+    drop(daemon);
     Ok(())
 }
