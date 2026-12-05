@@ -24,7 +24,7 @@ function App() {
             </thead>
             <tbody>
               {tasks.map((t) => (
-                <tr key={t.id}>
+                <tr key={t.id} id={`task-${t.id}`}>
                   <td>
                     <span className={`badge status-${t.status}`}>{t.status}</span>
                   </td>

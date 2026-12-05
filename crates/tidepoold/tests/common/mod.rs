@@ -70,8 +70,25 @@ impl Harness {
         }
     }
 
+    /// Starts an in-process daemon. Retries the data-dir lock for up to 1 s: when a test
+    /// restarts on the same data dir, a child forked by a sibling test (gh, tsx,
+    /// tidepoold) holds a copy of the old lock fd from fork until exec (O_CLOEXEC only
+    /// closes it at exec), so the flock outlives the dropped Daemon by up to ~100 ms
+    /// under load. Inherent to fork in a multi-threaded process; a real restart is a
+    /// new process and can't hit it.
     pub fn start(&self) -> Daemon {
-        Daemon::start(self.options()).unwrap()
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        loop {
+            match Daemon::start(self.options()) {
+                Err(e)
+                    if e.to_string().contains("another tidepoold")
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5))
+                }
+                r => return r.unwrap(),
+            }
+        }
     }
 
     /// PATH with the fake `gh` first. Pass to child processes instead of mutating
