@@ -159,8 +159,8 @@ async fn exit_code_is_ignored_once_a_result_has_arrived() {
 #[tokio::test]
 async fn a_captain_that_cannot_be_spawned_fails_the_task_with_a_reason() {
     let h = harness();
-    std::fs::remove_file(h.factory.join("node_modules/.bin/tsx")).unwrap();
     let r = authed(&h.start()).await;
+    std::fs::remove_file(h.factory.join("node_modules/.bin/tsx")).unwrap();
     let (mut s, _) = send_message(&r).await;
     s.next().await;
     let seen = statuses(&mut s).await;

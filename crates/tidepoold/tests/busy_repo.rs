@@ -87,8 +87,8 @@ async fn other_repos_run_in_parallel() {
 #[tokio::test]
 async fn a_failed_issue_create_releases_the_repo() {
     let h = harness();
-    h.gh_script("echo 'label not found' >&2; exit 1");
     let r = authed(&h.start()).await;
+    h.gh_script("echo 'label not found' >&2; exit 1");
     assert_eq!(post(&r, REPO).await.0, StatusCode::BAD_GATEWAY);
 
     h.gh_script("echo https://github.com/acme/widgets/issues/7");
@@ -98,8 +98,8 @@ async fn a_failed_issue_create_releases_the_repo() {
 #[tokio::test]
 async fn a_captain_that_cannot_be_spawned_releases_the_repo() {
     let h = harness();
-    std::fs::remove_file(h.factory.join("node_modules/.bin/tsx")).unwrap();
     let r = authed(&h.start()).await;
+    std::fs::remove_file(h.factory.join("node_modules/.bin/tsx")).unwrap();
     assert_eq!(post(&r, REPO).await.0, StatusCode::CREATED);
     assert_eq!(post(&r, REPO).await.0, StatusCode::CREATED);
 }
