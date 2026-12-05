@@ -3,7 +3,7 @@ mod common;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{Harness, REPO, send};
+use common::{Harness, REPO, authed, send};
 use serde_json::{Value, json};
 
 const ISSUE_URL: &str = "https://github.com/acme/widgets/issues/7";
@@ -27,7 +27,7 @@ fn gh_creates_issue_7(h: &Harness) {
 #[tokio::test]
 async fn message_creates_ready_for_agent_issue_and_starting_task() {
     let h = Harness::new();
-    let r = h.start().router();
+    let r = authed(&h.start()).await;
     gh_creates_issue_7(&h);
     let message = "Fix the widget\n\nIt wobbles.\nA lot.";
     let (status, task) = post_task(&r, json!({"repo": REPO, "message": message})).await;
@@ -66,7 +66,7 @@ async fn message_creates_ready_for_agent_issue_and_starting_task() {
 #[tokio::test]
 async fn long_title_is_cut_to_256_chars() {
     let h = Harness::new();
-    let r = h.start().router();
+    let r = authed(&h.start()).await;
     gh_creates_issue_7(&h);
     let line = "é".repeat(300);
     let (status, task) = post_task(
@@ -84,7 +84,7 @@ async fn long_title_is_cut_to_256_chars() {
 #[tokio::test]
 async fn repo_not_in_config_is_400_and_calls_no_gh() {
     let h = Harness::new();
-    let r = h.start().router();
+    let r = authed(&h.start()).await;
     let (status, body) = post_task(&r, json!({"repo": "evil/repo", "message": "hi"})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(
@@ -97,7 +97,7 @@ async fn repo_not_in_config_is_400_and_calls_no_gh() {
 #[tokio::test]
 async fn blank_message_is_400_and_calls_no_gh() {
     let h = Harness::new();
-    let r = h.start().router();
+    let r = authed(&h.start()).await;
     for message in ["", "  \n\t\n "] {
         let (status, body) = post_task(&r, json!({"repo": REPO, "message": message})).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{message:?}");
@@ -109,7 +109,7 @@ async fn blank_message_is_400_and_calls_no_gh() {
 #[tokio::test]
 async fn gh_failure_is_502_with_its_stderr_and_stores_no_task() {
     let h = Harness::new();
-    let r = h.start().router();
+    let r = authed(&h.start()).await;
     h.gh_script("echo \"could not add label: 'ready-for-agent' not found\" >&2; exit 1");
     let (status, body) = post_task(&r, json!({"repo": REPO, "message": "hi"})).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);

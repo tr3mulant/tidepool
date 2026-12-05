@@ -1,15 +1,17 @@
 //! The daemon: startup sequence and a thin axum layer over `tidepool-core`.
 
 use std::ffi::OsString;
-use std::fs::{DirBuilder, File, TryLockError};
+use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, SocketAddr};
-use std::os::unix::fs::DirBuilderExt;
-use std::path::PathBuf;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
-use axum::extract::{Path, State};
+use axum::extract::{self, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
+use axum::middleware::from_fn_with_state;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -25,6 +27,8 @@ use tokio::sync::{broadcast, mpsc};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 
+mod auth;
+
 /// Port used when `--listen` names no port.
 pub const DEFAULT_PORT: u16 = 7323;
 
@@ -38,6 +42,8 @@ pub struct Options {
 }
 
 pub struct Daemon {
+    /// Setup token from `<data>/token`; `GET /login?token=…` logs a device in.
+    pub token: String,
     shared: Arc<Shared>,
     /// Held for the daemon's lifetime; the OS releases it on exit or crash.
     _lock: File,
@@ -61,8 +67,10 @@ impl Daemon {
             ),
             Err(TryLockError::Error(e)) => return Err(e).context("locking data dir"),
         }
+        let token = load_token(&opts.data.join("token"))?;
         let store = Store::open(&opts.data.join("tidepool.db"))?;
         Ok(Daemon {
+            token,
             shared: Arc::new(Shared {
                 config,
                 store: Mutex::new(store),
@@ -74,6 +82,7 @@ impl Daemon {
         })
     }
 
+    /// Every route sits behind [`auth::require`]: add routes before the `.layer`.
     pub fn router(&self) -> Router {
         Router::new()
             .route("/api/tasks", post(create_task))
@@ -81,6 +90,39 @@ impl Daemon {
             .route("/api/tasks/{id}/events", get(task_events))
             .fallback(page)
             .with_state(self.shared.clone())
+            .layer(from_fn_with_state(
+                auth::Auth::new(&self.token),
+                auth::require,
+            ))
+    }
+}
+
+/// Reads the setup token, creating a random one (0600) on first start.
+fn load_token(path: &Path) -> Result<String> {
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+    {
+        Ok(mut f) => {
+            let mut bytes = [0u8; 32];
+            File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+            let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            f.write_all(token.as_bytes())?;
+            Ok(token)
+        }
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            let token = std::fs::read_to_string(path)?.trim().to_string();
+            if token.is_empty() {
+                bail!(
+                    "{} is empty; delete it and restart to make a new one",
+                    path.display()
+                );
+            }
+            Ok(token)
+        }
+        Err(e) => Err(e).with_context(|| format!("creating {}", path.display())),
     }
 }
 
@@ -278,7 +320,11 @@ async fn task_stream(State(app): App) -> Response {
 
 /// `GET /api/tasks/{id}/events`: the Task's log as `event` frames (`id:` = `seq`) after
 /// `Last-Event-ID`, then live ones, then `end` once the log's `result` has been sent.
-async fn task_events(State(app): App, Path(id): Path<i64>, headers: HeaderMap) -> Response {
+async fn task_events(
+    State(app): App,
+    extract::Path(id): extract::Path<i64>,
+    headers: HeaderMap,
+) -> Response {
     let after = match headers
         .get("last-event-id")
         .map(|v| v.to_str().map(str::parse))

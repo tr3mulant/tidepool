@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderValue, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use tempfile::TempDir;
 use tidepoold::{Daemon, Options};
@@ -70,8 +70,24 @@ impl Harness {
         }
     }
 
+    /// Start an in-process daemon. Retries the data-dir lock for up to 1 s: a child
+    /// that another test thread is forking holds a copy of a just-dropped daemon's
+    /// lock fd until it execs, so an immediate in-process restart can briefly see
+    /// "another tidepoold". (Real restarts are new processes; they never hit this.)
     pub fn start(&self) -> Daemon {
-        Daemon::start(self.options()).unwrap()
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        loop {
+            match Daemon::start(self.options()) {
+                Ok(d) => return d,
+                Err(e)
+                    if e.to_string().contains("another tidepoold")
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10))
+                }
+                Err(e) => panic!("{e:#}"),
+            }
+        }
     }
 
     /// PATH with the fake `gh` first. Pass to child processes instead of mutating
@@ -161,6 +177,33 @@ pub async fn send(router: &Router, req: Request<Body>) -> (StatusCode, String) {
 
 pub async fn get(router: &Router, uri: &str) -> (StatusCode, String) {
     send(router, Request::get(uri).body(Body::empty()).unwrap()).await
+}
+
+/// Log in with `token` via `GET /login`; returns the `name=value` pair to send as `Cookie`.
+pub async fn login(router: &Router, token: &str) -> String {
+    let req = Request::get(format!("/login?token={token}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::SEE_OTHER, "login refused");
+    let set = res.headers()[header::SET_COOKIE].to_str().unwrap();
+    set.split(';').next().unwrap().to_string()
+}
+
+/// `d.router()` as a logged-in device: logs in via `/login`, then adds the session
+/// cookie to every request. Use it for all API/page tests:
+/// `let r = authed(&h.start()).await; send(&r, req).await`.
+pub async fn authed(d: &Daemon) -> Router {
+    let cookie = HeaderValue::from_str(&login(&d.router(), &d.token).await).unwrap();
+    d.router().layer(axum::middleware::map_request(
+        move |mut req: Request<Body>| {
+            let cookie = cookie.clone();
+            async move {
+                req.headers_mut().insert(header::COOKIE, cookie);
+                req
+            }
+        },
+    ))
 }
 
 /// An open SSE response, read one frame at a time.

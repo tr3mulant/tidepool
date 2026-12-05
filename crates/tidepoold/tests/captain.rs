@@ -3,7 +3,7 @@ mod common;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{Harness, REPO, Sse, send, sse};
+use common::{Harness, REPO, Sse, authed, send, sse};
 use serde_json::{Value, json};
 
 /// A Harness whose `gh issue create` returns issue 7.
@@ -54,7 +54,7 @@ async fn captain_runs_tsx_in_the_factory_in_its_own_process_group() {
         r#"echo "$PWD|$*|$$|$(ps -o pgid= -p $$ | tr -d ' ')" > {out:?}
            echo '{{"type":"result","outcome":"blocked"}}'"#
     ));
-    let r = h.start().router();
+    let r = authed(&h.start()).await;
     let (mut s, _) = send_message(&r).await;
     statuses(&mut s).await;
 
@@ -77,7 +77,7 @@ async fn pr_opened_with_its_pr_link() {
            echo '{"type":"toolCall","ts":"t","name":"Bash","args":"ls"}'
            echo '{"type":"result","ts":"t","outcome":"pr_opened","branch":"agent/issue-7","commits":1,"pr":"https://github.com/acme/widgets/pull/8"}'"#,
     );
-    let r = h.start().router();
+    let r = authed(&h.start()).await;
     let (mut s, task) = send_message(&r).await;
     assert_eq!(task["status"], "starting");
     assert_eq!(s.next().await.data, task);
@@ -98,7 +98,7 @@ async fn first_tool_call_also_means_working() {
            echo '{"type":"text","ts":"t","text":"Done"}'
            echo '{"type":"result","ts":"t","outcome":"blocked","branch":"b","commits":0}'"#,
     );
-    let r = h.start().router();
+    let r = authed(&h.start()).await;
     let (mut s, _) = send_message(&r).await;
     s.next().await;
     assert_eq!(
@@ -111,7 +111,7 @@ async fn first_tool_call_also_means_working() {
 async fn blocked_without_ever_working() {
     let h = harness();
     h.factory_scenario(r#"echo '{"type":"result","ts":"t","outcome":"blocked"}'"#);
-    let r = h.start().router();
+    let r = authed(&h.start()).await;
     let (mut s, _) = send_message(&r).await;
     s.next().await;
     let seen = statuses(&mut s).await;
@@ -127,7 +127,7 @@ async fn failed_carries_the_captains_reason_and_ignores_the_exit_code() {
            echo '{"type":"result","ts":"t","outcome":"failed","reason":"usage limit","resets":"5pm"}'
            exit 75"#,
     );
-    let r = h.start().router();
+    let r = authed(&h.start()).await;
     let (mut s, _) = send_message(&r).await;
     s.next().await;
     let seen = statuses(&mut s).await;
@@ -143,7 +143,7 @@ async fn exit_code_is_ignored_once_a_result_has_arrived() {
            echo '{"type":"result","ts":"t","outcome":"failed","reason":"late"}'
            exit 1"#,
     );
-    let r = h.start().router();
+    let r = authed(&h.start()).await;
     let (mut s, task) = send_message(&r).await;
     s.next().await;
     assert_eq!(status_names(&statuses(&mut s).await), ["pr_opened"]);
@@ -160,7 +160,7 @@ async fn exit_code_is_ignored_once_a_result_has_arrived() {
 async fn a_captain_that_cannot_be_spawned_fails_the_task_with_a_reason() {
     let h = harness();
     std::fs::remove_file(h.factory.join("node_modules/.bin/tsx")).unwrap();
-    let r = h.start().router();
+    let r = authed(&h.start()).await;
     let (mut s, _) = send_message(&r).await;
     s.next().await;
     let seen = statuses(&mut s).await;

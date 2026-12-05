@@ -3,7 +3,7 @@ mod common;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{Harness, REPO, Sse, get, send, sse, sse_after};
+use common::{Harness, REPO, Sse, authed, get, send, sse, sse_after};
 use serde_json::{Value, json};
 
 /// A Harness whose `gh issue create` returns issue 7 and whose Captain plays `sh`.
@@ -69,7 +69,7 @@ fn seqs(log: &[Value]) -> Vec<i64> {
 #[tokio::test]
 async fn an_ended_task_replays_its_whole_log_then_end() {
     let h = harness(SCENARIO);
-    let r = h.start().router();
+    let r = authed(&h.start()).await;
     let id = finished_task(&r).await;
 
     let log = read_log(&mut sse(&r, &format!("/api/tasks/{id}/events")).await).await;
@@ -88,7 +88,7 @@ async fn an_ended_task_replays_its_whole_log_then_end() {
 #[tokio::test]
 async fn replay_resumes_after_last_event_id() {
     let h = harness(SCENARIO);
-    let r = h.start().router();
+    let r = authed(&h.start()).await;
     let id = finished_task(&r).await;
 
     let uri = format!("/api/tasks/{id}/events");
@@ -106,7 +106,7 @@ async fn replay_resumes_after_last_event_id() {
 #[tokio::test]
 async fn a_malformed_last_event_id_is_refused() {
     let h = harness(SCENARIO);
-    let r = h.start().router();
+    let r = authed(&h.start()).await;
     let id = finished_task(&r).await;
     let req = Request::get(format!("/api/tasks/{id}/events"))
         .header("last-event-id", "two")
@@ -118,7 +118,7 @@ async fn a_malformed_last_event_id_is_refused() {
 #[tokio::test]
 async fn an_unknown_task_has_no_events() {
     let h = Harness::new();
-    let r = h.start().router();
+    let r = authed(&h.start()).await;
     assert_eq!(
         get(&r, "/api/tasks/99/events").await.0,
         StatusCode::NOT_FOUND
@@ -128,7 +128,7 @@ async fn an_unknown_task_has_no_events() {
 #[tokio::test]
 async fn a_task_without_a_ts_gets_the_daemons_time() {
     let h = harness(r#"echo '{"type":"result","outcome":"blocked"}'"#);
-    let r = h.start().router();
+    let r = authed(&h.start()).await;
     let id = finished_task(&r).await;
     let log = read_log(&mut sse(&r, &format!("/api/tasks/{id}/events")).await).await;
     let ts = log[0]["ts"].as_str().unwrap();
@@ -141,7 +141,7 @@ async fn nothing_after_the_result_is_logged() {
         r#"echo '{"type":"result","ts":"t","outcome":"blocked"}'
            echo '{"type":"text","ts":"t","text":"late"}'"#,
     );
-    let r = h.start().router();
+    let r = authed(&h.start()).await;
     let id = finished_task(&r).await;
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let log = read_log(&mut sse(&r, &format!("/api/tasks/{id}/events")).await).await;
@@ -152,7 +152,7 @@ async fn nothing_after_the_result_is_logged() {
 async fn a_captain_that_cannot_be_spawned_logs_a_failed_result() {
     let h = harness("");
     std::fs::remove_file(h.factory.join("node_modules/.bin/tsx")).unwrap();
-    let r = h.start().router();
+    let r = authed(&h.start()).await;
     let id = finished_task(&r).await;
     let log = read_log(&mut sse(&r, &format!("/api/tasks/{id}/events")).await).await;
     assert_eq!(log.len(), 1);
@@ -175,7 +175,7 @@ async fn replay_and_live_events_join_without_gaps_or_duplicates() {
            done
            echo '{{"type":"result","ts":"t","outcome":"blocked"}}'"#
     ));
-    let r = h.start().router();
+    let r = authed(&h.start()).await;
     let (id, _tasks) = send_message(&r).await;
     let uri = format!("/api/tasks/{id}/events");
 
