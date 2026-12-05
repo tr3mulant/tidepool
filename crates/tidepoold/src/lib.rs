@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
-use axum::extract::State;
-use axum::http::{StatusCode, Uri, header};
+use axum::extract::{self, State};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::middleware::from_fn_with_state;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -19,14 +19,14 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use include_dir::{Dir, include_dir};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::process::Stdio;
 use tidepool_core::{Config, Store, Task};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 use tokio_stream::StreamExt;
-use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 
 mod auth;
 
@@ -78,6 +78,7 @@ impl Daemon {
                 path: opts.path,
                 tasks: broadcast::channel(256).0,
                 busy: Mutex::default(),
+                events: broadcast::channel(1024).0,
             }),
             _lock: lock,
         })
@@ -88,6 +89,7 @@ impl Daemon {
         Router::new()
             .route("/api/tasks", post(create_task))
             .route("/api/tasks/stream", get(task_stream))
+            .route("/api/tasks/{id}/events", get(task_events))
             .fallback(page)
             .with_state(self.shared.clone())
             .layer(from_fn_with_state(
@@ -136,6 +138,8 @@ struct Shared {
     /// Reserved Target Repos → their running Task (`None` while it is being created).
     /// Not persisted: Captains die with the daemon.
     busy: Mutex<HashMap<String, Option<i64>>>,
+    /// Every new Event, as `(task id, Event as the page sees it)`. Send after the store write.
+    events: broadcast::Sender<(i64, Value)>,
 }
 
 type App = State<Arc<Shared>>;
@@ -213,6 +217,24 @@ impl Shared {
         self.busy.lock().unwrap().remove(repo);
     }
 
+    /// Appends an Event to a Task's log and broadcasts it.
+    fn log(&self, id: i64, event: &Map<String, Value>) {
+        let res = self.store.lock().unwrap().append_event(id, event);
+        match res {
+            Ok(e) => {
+                let _ = self.events.send((id, e));
+            }
+            Err(e) => eprintln!("task {id}: storing event: {e:#}"),
+        }
+    }
+
+    /// A daemon-made `result {outcome: failed, reason}` Event, then the `failed` status.
+    fn fail(&self, id: i64, reason: &str) {
+        let event = json!({"type": "result", "outcome": "failed", "reason": reason});
+        self.log(id, event.as_object().unwrap());
+        self.set_status(id, "failed", Some(reason), None);
+    }
+
     /// Stores a Task's new status and broadcasts the whole Task.
     fn set_status(&self, id: i64, status: &str, reason: Option<&str>, pr_url: Option<&str>) {
         let res = self
@@ -253,13 +275,13 @@ fn start_captain(app: Arc<Shared>, task: &Task) {
         }
         Err(e) => {
             let reason = format!("could not start the Captain ({}): {e}", tsx.display());
-            app.set_status(task.id, "failed", Some(&reason), None);
+            app.fail(task.id, &reason);
             app.release(&task.repo);
         }
     }
 }
 
-/// Follows the Captain's JSONL stdout: first `text`/`toolCall` → `working`,
+/// Follows the Captain's JSONL stdout: logs every Event, first `text`/`toolCall` → `working`,
 /// `result` → its outcome. Nothing after the `result` (including the exit code) counts.
 async fn supervise(app: Arc<Shared>, task: Task, mut child: Child) {
     let id = task.id;
@@ -269,9 +291,15 @@ async fn supervise(app: Arc<Shared>, task: Task, mut child: Child) {
         if done {
             continue; // keep draining so the Captain never blocks on a full pipe
         }
-        let Ok(event) = serde_json::from_str::<Value>(&line) else {
+        // ponytail: non-Event lines skipped until #38 logs them as `log`.
+        let Ok(Value::Object(event)) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        if !event.get("type").is_some_and(Value::is_string) {
+            continue;
+        }
+        app.log(id, &event);
+        let event = Value::Object(event);
         match event["type"].as_str() {
             Some("text" | "toolCall") if !working => {
                 working = true;
@@ -322,6 +350,76 @@ async fn task_stream(State(app): App) -> Response {
         .map_while(Result::ok)
         .map(|t| Event::default().event("task").json_data(t));
     Sse::new(tokio_stream::once(snapshot).chain(live))
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+/// `GET /api/tasks/{id}/events`: the Task's log as `event` frames (`id:` = `seq`) after
+/// `Last-Event-ID`, then live ones, then `end` once the log's `result` has been sent.
+async fn task_events(
+    State(app): App,
+    extract::Path(id): extract::Path<i64>,
+    headers: HeaderMap,
+) -> Response {
+    let after = match headers
+        .get("last-event-id")
+        .map(|v| v.to_str().map(str::parse))
+    {
+        None => 0,
+        Some(Ok(Ok(n))) => n,
+        Some(_) => return error(StatusCode::BAD_REQUEST, "Last-Event-ID is not a seq"),
+    };
+    // Subscribe before reading, so no Event falls between the replay and the live feed.
+    let mut live = app.events.subscribe();
+    let stored = {
+        let store = app.store.lock().unwrap();
+        match store.task(id) {
+            Ok(Some(_)) => store.events(id),
+            Ok(None) => return error(StatusCode::NOT_FOUND, format!("no Task {id}")),
+            Err(e) => Err(e),
+        }
+    };
+    let stored = match stored {
+        Ok(s) => s,
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    };
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        let mut last = after;
+        // The whole log is read so a resume after the `result` still knows the Task ended.
+        let mut ended = stored.iter().any(|e| e["type"] == "result");
+        let mut pending = stored
+            .into_iter()
+            .filter(|e| e["seq"].as_i64() > Some(after));
+        loop {
+            let e = match pending.next() {
+                Some(e) => e,
+                None if ended => break,
+                None => {
+                    let e = tokio::select! {
+                        _ = tx.closed() => return,
+                        e = live.recv() => e,
+                    };
+                    match e {
+                        Ok((task, e)) if task == id && e["seq"].as_i64() > Some(last) => e,
+                        Ok(_) => continue,
+                        // Lagged: end without `end`; the client resumes with Last-Event-ID.
+                        Err(_) => return,
+                    }
+                }
+            };
+            last = e["seq"].as_i64().unwrap_or(last);
+            ended |= e["type"] == "result";
+            let frame = Event::default().event("event").id(last.to_string());
+            if tx.send(frame.json_data(e)).await.is_err() {
+                return;
+            }
+        }
+        let _ = tx
+            .send(Event::default().event("end").json_data(json!({})))
+            .await;
+    });
+    Sse::new(ReceiverStream::new(rx))
         .keep_alive(KeepAlive::default())
         .into_response()
 }

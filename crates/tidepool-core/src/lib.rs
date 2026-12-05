@@ -6,6 +6,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 /// `tidepool.toml`. Read once at startup.
 #[derive(Debug, Clone, Deserialize)]
@@ -99,6 +100,53 @@ impl Store {
         )?)
     }
 
+    /// One Task, if it exists.
+    pub fn task(&self, id: i64) -> Result<Option<Task>> {
+        use rusqlite::OptionalExtension;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, repo, issue, issue_url, title, status, reason, pr_url, created_at, updated_at
+                 FROM tasks WHERE id = ?1",
+                [id],
+                task_row,
+            )
+            .optional()?)
+    }
+
+    /// Appends an Event (`{type, ts?, …payload}`) to a Task's log with the next `seq`;
+    /// a missing `ts` becomes now. Returns the Event as the page sees it.
+    pub fn append_event(&self, task_id: i64, event: &Map<String, Value>) -> Result<Value> {
+        let mut payload = event.clone();
+        let kind = match payload.remove("type") {
+            Some(Value::String(t)) => t,
+            other => anyhow::bail!("event type {other:?} is not a string"),
+        };
+        let ts = match payload.remove("ts") {
+            Some(Value::String(ts)) => Some(ts),
+            _ => None,
+        };
+        Ok(self.conn.query_row(
+            "INSERT INTO events (task_id, seq, ts, type, payload)
+             VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE task_id = ?1),
+                     COALESCE(?2, strftime('%Y-%m-%dT%H:%M:%fZ')), ?3, ?4)
+             RETURNING seq, ts, type, payload",
+            (task_id, ts, kind, Value::Object(payload).to_string()),
+            event_row,
+        )?)
+    }
+
+    /// A Task's whole log, in `seq` order, as the page sees it.
+    pub fn events(&self, task_id: i64) -> Result<Vec<Value>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT seq, ts, type, payload FROM events WHERE task_id = ?1 ORDER BY seq")?;
+        let events = stmt
+            .query_map([task_id], event_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(events)
+    }
+
     /// Every Task, oldest first.
     pub fn tasks(&self) -> Result<Vec<Task>> {
         let mut stmt = self.conn.prepare(
@@ -126,6 +174,18 @@ fn task_row(r: &rusqlite::Row) -> rusqlite::Result<Task> {
         created_at: r.get(8)?,
         updated_at: r.get(9)?,
     })
+}
+
+/// An Event as the page sees it, `{seq, ts, type, …payload}`, from a row of `seq, ts, type, payload`.
+fn event_row(r: &rusqlite::Row) -> rusqlite::Result<Value> {
+    let payload: String = r.get(3)?;
+    let mut event: Map<String, Value> = serde_json::from_str(&payload).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, e.into())
+    })?;
+    event.insert("seq".into(), r.get::<_, i64>(0)?.into());
+    event.insert("ts".into(), r.get::<_, String>(1)?.into());
+    event.insert("type".into(), r.get::<_, String>(2)?.into());
+    Ok(Value::Object(event))
 }
 
 /// A Task as the page sees it.
