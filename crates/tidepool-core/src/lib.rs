@@ -107,6 +107,18 @@ impl Store {
         Ok(())
     }
 
+    /// Tasks not yet ended (`starting`/`working`), each with whether its issue was claimed.
+    pub fn unended(&self) -> Result<Vec<(Task, bool)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, repo, issue, issue_url, title, status, reason, pr_url, created_at, updated_at, claimed
+             FROM tasks WHERE status IN ('starting', 'working') ORDER BY id",
+        )?;
+        let tasks = stmt
+            .query_map((), |r| Ok((task_row(r)?, r.get(10)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(tasks)
+    }
+
     /// One Task, if it exists.
     pub fn task(&self, id: i64) -> Result<Option<Task>> {
         use rusqlite::OptionalExtension;

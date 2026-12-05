@@ -55,7 +55,7 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    /// Startup sequence: config, data dir, lock, store.
+    /// Startup sequence: config, data dir, lock, preflight, store, recovery, token.
     pub fn start(opts: Options) -> Result<Daemon> {
         let config = Config::load(&opts.config)?;
         DirBuilder::new()
@@ -73,20 +73,22 @@ impl Daemon {
             Err(TryLockError::Error(e)) => return Err(e).context("locking data dir"),
         }
         preflight(&config.factory, opts.path.as_deref())?;
-        let token = load_token(&opts.data.join("token"))?;
         let store = Store::open(&opts.data.join("tidepool.db"))?;
+        let shared = Shared {
+            config,
+            store: Mutex::new(store),
+            path: opts.path,
+            tasks: broadcast::channel(256).0,
+            busy: Mutex::default(),
+            events: broadcast::channel(1024).0,
+            captains: Mutex::default(),
+            cancel_grace: opts.cancel_grace,
+        };
+        shared.recover()?;
+        let token = load_token(&opts.data.join("token"))?;
         Ok(Daemon {
             token,
-            shared: Arc::new(Shared {
-                config,
-                store: Mutex::new(store),
-                path: opts.path,
-                tasks: broadcast::channel(256).0,
-                busy: Mutex::default(),
-                events: broadcast::channel(1024).0,
-                captains: Mutex::default(),
-                cancel_grace: opts.cancel_grace,
-            }),
+            shared: Arc::new(shared),
             _lock: lock,
         })
     }
@@ -199,8 +201,9 @@ struct Shared {
     /// Reserved Target Repos → their running Task (`None` while it is being created).
     /// Not persisted: Captains die with the daemon.
     busy: Mutex<HashMap<String, Option<i64>>>,
-    /// Every new Event, as `(task id, Event as the page sees it)`. Send after the store write.
-    events: broadcast::Sender<(i64, Value)>,
+    /// Every new Event, as `(task id, Some(Event as the page sees it))`. Send after the
+    /// store write. `(task id, None)` = the Task has ended: its post-exit work is done.
+    events: broadcast::Sender<(i64, Option<Value>)>,
     /// Running Captain processes by Task id. Removed once the process has exited.
     captains: Mutex<HashMap<i64, Captain>>,
     cancel_grace: Duration,
@@ -287,12 +290,44 @@ impl Shared {
         self.busy.lock().unwrap().remove(repo);
     }
 
+    /// Fails every Task the last daemon left running (its Captain died with it) and hands
+    /// back the issues they had claimed. Runs before anyone can watch, so nothing waits on it.
+    fn recover(&self) -> Result<()> {
+        let unended = self.store.lock().unwrap().unended()?;
+        for (task, claimed) in unended {
+            let reason = "interrupted by daemon restart";
+            self.fail(task.id, reason);
+            if claimed {
+                let end = tidepool_core::Ending {
+                    outcome: "failed",
+                    reason,
+                    resets: None,
+                    kept: None,
+                };
+                let res =
+                    tidepool_core::hand_back(self.path.as_ref(), &task.repo, task.issue, &end);
+                let text = res.unwrap_or_else(|e| e);
+                self.log(
+                    task.id,
+                    json!({"type": "log", "text": text}).as_object().unwrap(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// After a Task's last Event: frees its repo and ends its events streams.
+    fn finish(&self, task: &Task) {
+        self.release(&task.repo);
+        let _ = self.events.send((task.id, None));
+    }
+
     /// Appends an Event to a Task's log and broadcasts it.
     fn log(&self, id: i64, event: &Map<String, Value>) {
         let res = self.store.lock().unwrap().append_event(id, event);
         match res {
             Ok(e) => {
-                let _ = self.events.send((id, e));
+                let _ = self.events.send((id, Some(e)));
             }
             Err(e) => eprintln!("task {id}: storing event: {e:#}"),
         }
@@ -361,7 +396,7 @@ fn start_captain(app: Arc<Shared>, task: &Task) {
         Err(e) => {
             let reason = format!("could not start the Captain ({}): {e}", tsx.display());
             app.fail(task.id, &reason);
-            app.release(&task.repo);
+            app.finish(task);
         }
     }
 }
@@ -485,7 +520,7 @@ async fn supervise(app: Arc<Shared>, task: Task, mut child: Child) {
         );
     }
     // After the hand-back, so the repo's next Task never races it.
-    app.release(&task.repo);
+    app.finish(&task);
 }
 
 /// `POST /api/tasks/{id}/cancel`: SIGTERM to the Captain's process group, SIGKILL after
@@ -543,7 +578,8 @@ async fn task_stream(State(app): App) -> Response {
 }
 
 /// `GET /api/tasks/{id}/events`: the Task's log as `event` frames (`id:` = `seq`) after
-/// `Last-Event-ID`, then live ones, then `end` once the log's `result` has been sent.
+/// `Last-Event-ID`, then live ones, then `end` once the Task has ended (post-exit work
+/// included) and its whole log has been sent.
 async fn task_events(
     State(app): App,
     extract::Path(id): extract::Path<i64>,
@@ -559,6 +595,8 @@ async fn task_events(
     };
     // Subscribe before reading, so no Event falls between the replay and the live feed.
     let mut live = app.events.subscribe();
+    // Read before the log: once the repo is released, every Event is stored.
+    let running = app.busy.lock().unwrap().values().any(|t| *t == Some(id));
     let stored = {
         let store = app.store.lock().unwrap();
         match store.task(id) {
@@ -575,7 +613,8 @@ async fn task_events(
     tokio::spawn(async move {
         let mut last = after;
         // The whole log is read so a resume after the `result` still knows the Task ended.
-        let mut ended = stored.iter().any(|e| e["type"] == "result");
+        // No `result` yet ⇒ the Task's `finish` is still to come.
+        let mut ended = !running && stored.iter().any(|e| e["type"] == "result");
         let mut pending = stored
             .into_iter()
             .filter(|e| e["seq"].as_i64() > Some(after));
@@ -589,7 +628,11 @@ async fn task_events(
                         e = live.recv() => e,
                     };
                     match e {
-                        Ok((task, e)) if task == id && e["seq"].as_i64() > Some(last) => e,
+                        Ok((task, None)) if task == id => {
+                            ended = true;
+                            continue;
+                        }
+                        Ok((task, Some(e))) if task == id && e["seq"].as_i64() > Some(last) => e,
                         Ok(_) => continue,
                         // Lagged: end without `end`; the client resumes with Last-Event-ID.
                         Err(_) => return,
@@ -597,7 +640,6 @@ async fn task_events(
                 }
             };
             last = e["seq"].as_i64().unwrap_or(last);
-            ended |= e["type"] == "result";
             let frame = Event::default().event("event").id(last.to_string());
             if tx.send(frame.json_data(e)).await.is_err() {
                 return;

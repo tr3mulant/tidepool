@@ -299,6 +299,29 @@ async fn a_failed_hand_back_is_logged_with_the_manual_fix_and_keeps_the_status()
 }
 
 #[tokio::test]
+async fn a_live_viewer_sees_the_hand_back_line_before_end() {
+    let h = Harness::new();
+    gh(&h, "[]", WORKING_LABELS, "exit 0");
+    // Fails only once the test is watching live.
+    captain(
+        &h,
+        &format!("{CLAIM}\nwhile [ ! -e go ]; do sleep 0.01; done\n{FAILED}"),
+    );
+    let r = authed(&h.start()).await;
+    let (_, task) = create(&r).await;
+    let mut s = sse(&r, &format!("/api/tasks/{}/events", task["id"])).await;
+    assert_eq!(s.next().await.data["type"], "claim");
+    std::fs::write(h.factory.join("go"), "").unwrap();
+
+    let mut frames = Vec::new();
+    while let Some(f) = s.read().await {
+        let kind = f.data["type"].as_str().unwrap_or_default().to_string();
+        frames.push(format!("{} {kind}", f.event));
+    }
+    assert_eq!(frames, ["event result", "event log", "end "]);
+}
+
+#[tokio::test]
 async fn a_failed_comment_is_logged_with_the_manual_fix() {
     let h = Harness::new();
     gh(
