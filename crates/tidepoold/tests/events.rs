@@ -157,8 +157,8 @@ async fn nothing_after_the_result_is_logged() {
 #[tokio::test]
 async fn a_captain_that_cannot_be_spawned_logs_a_failed_result() {
     let h = harness("");
-    std::fs::remove_file(h.factory.join("node_modules/.bin/tsx")).unwrap();
     let r = authed(&h.start()).await;
+    std::fs::remove_file(h.factory.join("node_modules/.bin/tsx")).unwrap();
     let id = finished_task(&r).await;
     let log = read_log(&mut sse(&r, &format!("/api/tasks/{id}/events")).await).await;
     assert_eq!(log.len(), 1);

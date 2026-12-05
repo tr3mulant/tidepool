@@ -58,7 +58,15 @@ impl Harness {
         .unwrap();
         h.factory_scenario("exit 0");
         h.gh_script("exit 0");
+        h.fake_bin("node", "exit 0");
+        h.fake_bin("docker", "exit 0");
         h
+    }
+
+    /// Put a `/bin/sh` script named `name` in [`Harness::bin`] (first on PATH).
+    /// The harness starts with `node` and `docker` fakes that exit 0, so preflight passes.
+    pub fn fake_bin(&self, name: &str, sh: &str) {
+        write_script(&self.bin.join(name), sh);
     }
 
     /// Options for an in-process daemon on this setup.
@@ -119,7 +127,8 @@ impl Harness {
         write_script(&self.bin.join("gh"), &format!("{log}{sh}"));
     }
 
-    /// Every `gh` call so far, in order, as argv (without the program name).
+    /// Every `gh` call so far, in order, as argv (without the program name),
+    /// except startup preflight's `gh auth status`.
     pub fn gh_calls(&self) -> Vec<Vec<String>> {
         let mut calls: Vec<(usize, Vec<String>)> = fs::read_dir(&self.gh_calls)
             .unwrap()
@@ -132,7 +141,11 @@ impl Harness {
             })
             .collect();
         calls.sort();
-        calls.into_iter().map(|(_, a)| a).collect()
+        calls
+            .into_iter()
+            .map(|(_, a)| a)
+            .filter(|a| a[..] != ["auth", "status"])
+            .collect()
     }
 
     /// Run the real `tidepoold` binary against this setup with extra args, expecting
