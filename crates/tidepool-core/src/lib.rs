@@ -100,6 +100,13 @@ impl Store {
         )?)
     }
 
+    /// Records that a Task's Captain claimed its issue, so it is handed back if the Task fails.
+    pub fn set_claimed(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("UPDATE tasks SET claimed = 1 WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
     /// One Task, if it exists.
     pub fn task(&self, id: i64) -> Result<Option<Task>> {
         use rusqlite::OptionalExtension;
@@ -224,11 +231,32 @@ pub fn create_issue(
     title: &str,
     body: &str,
 ) -> std::result::Result<Issue, String> {
+    let stdout = gh(
+        path,
+        &[
+            "issue",
+            "create",
+            "--repo",
+            repo,
+            "--title",
+            title,
+            "--body",
+            body,
+            "--label",
+            "ready-for-agent",
+        ],
+    )?;
+    // gh prints the new issue's URL as its last line.
+    let url = stdout.lines().last().unwrap_or_default().trim().to_string();
+    let number = url.rsplit('/').next().and_then(|n| n.parse().ok());
+    let number = number.ok_or_else(|| format!("gh printed no issue URL: {stdout:?}"))?;
+    Ok(Issue { number, url })
+}
+
+/// Runs `gh` and returns its stdout; the error is gh's stderr (or what went wrong running it).
+fn gh(path: Option<&OsString>, args: &[&str]) -> std::result::Result<String, String> {
     let mut cmd = Command::new("gh");
-    cmd.args([
-        "issue", "create", "--repo", repo, "--title", title, "--body", body,
-    ])
-    .args(["--label", "ready-for-agent"]);
+    cmd.args(args);
     if let Some(p) = path {
         cmd.env("PATH", p);
     }
@@ -241,10 +269,125 @@ pub fn create_issue(
             err
         });
     }
-    // gh prints the new issue's URL as its last line.
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let url = stdout.lines().last().unwrap_or_default().trim().to_string();
-    let number = url.rsplit('/').next().and_then(|n| n.parse().ok());
-    let number = number.ok_or_else(|| format!("gh printed no issue URL: {stdout:?}"))?;
-    Ok(Issue { number, url })
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// `gh` whose stdout is JSON.
+fn gh_json(path: Option<&OsString>, args: &[&str]) -> std::result::Result<Value, String> {
+    let out = gh(path, args)?;
+    serde_json::from_str(&out).map_err(|e| format!("gh printed no JSON ({e}): {out}"))
+}
+
+/// How a claimed Task ended, for its hand-back comment.
+pub struct Ending<'a> {
+    /// `failed` or `cancelled`.
+    pub outcome: &'a str,
+    pub reason: &'a str,
+    /// Claude's usage-limit reset time, as the Captain reported it.
+    pub resets: Option<&'a str>,
+    /// The Captain's one-liner about work left on disk.
+    pub kept: Option<&'a str>,
+}
+
+/// Hands a claimed issue back to the developer, checking the guards first: an open
+/// `agent/issue-<n>` PR → comment only, the issue stays claimed; no `agent:working` →
+/// untouched. Otherwise unassign, swap `agent:working` for `ready-for-human` and comment
+/// how the run ended. Returns a line for the Task log; `Err` names the failed step and
+/// the manual fix. Never retried.
+pub fn hand_back(
+    path: Option<&OsString>,
+    repo: &str,
+    issue: u64,
+    end: &Ending,
+) -> std::result::Result<String, String> {
+    let n = issue.to_string();
+    let o = end.outcome;
+    let mut why = format!("The run {o}.\n\nReason: {}", end.reason);
+    if let Some(r) = end.resets {
+        why += &format!("\nUsage limit resets {r}.");
+    }
+    if let Some(k) = end.kept {
+        why += &format!("\nKept: {k}");
+    }
+    let failed = |step: &str, fix: &str, e: String| {
+        format!("handing #{issue} back failed at {step}: {e}\nFix by hand: {fix}")
+    };
+    let release = format!(
+        "unassign #{issue}, remove agent:working, add ready-for-human, and comment why the run {o}."
+    );
+    let comment = |body: String| {
+        gh(
+            path,
+            &["issue", "comment", &n, "--repo", repo, "--body", &body],
+        )
+        .map_err(|e| {
+            let fix = format!("comment on #{issue} why the run {o}: {}", end.reason);
+            failed("commenting", &fix, e)
+        })
+    };
+
+    let branch = format!("agent/issue-{issue}");
+    let prs = gh_json(
+        path,
+        &[
+            "pr",
+            "list",
+            "--repo",
+            repo,
+            "--head",
+            &branch,
+            "--state",
+            "open",
+            "--json",
+            "url,headRepositoryOwner",
+        ],
+    )
+    .map_err(|e| failed("checking for an open PR", &release, e))?;
+    // --head also matches forks' branches of that name; only the Target Repo's own counts.
+    let owner = repo.split('/').next().unwrap_or_default();
+    let open = prs.as_array().into_iter().flatten().find(|pr| {
+        pr["headRepositoryOwner"]["login"]
+            .as_str()
+            .is_some_and(|l| l.eq_ignore_ascii_case(owner))
+    });
+    if let Some(pr) = open {
+        let url = pr["url"].as_str().unwrap_or_default();
+        comment(format!("Left claimed: PR {url} is open. {why}"))?;
+        return Ok(format!("left #{issue} claimed: PR {url} is open"));
+    }
+
+    let issue_json = gh_json(
+        path,
+        &["issue", "view", &n, "--repo", repo, "--json", "labels"],
+    )
+    .map_err(|e| failed("reading its labels", &release, e))?;
+    let labels = issue_json["labels"].as_array().into_iter().flatten();
+    if !labels.into_iter().any(|l| l["name"] == "agent:working") {
+        return Ok(format!(
+            "left #{issue} untouched: it no longer has agent:working"
+        ));
+    }
+
+    gh(
+        path,
+        &[
+            "issue",
+            "edit",
+            &n,
+            "--repo",
+            repo,
+            "--remove-assignee",
+            "@me",
+            "--remove-label",
+            "agent:working",
+            "--add-label",
+            "ready-for-human",
+        ],
+    )
+    .map_err(|e| failed("unassigning and relabelling", &release, e))?;
+    let why = why.replacen("The run", "the run", 1);
+    comment(format!("Handed back: {why}"))?;
+    Ok(format!(
+        "handed #{issue} back: unassigned, removed agent:working, added ready-for-human"
+    ))
 }

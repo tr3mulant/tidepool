@@ -375,7 +375,9 @@ async fn supervise(app: Arc<Shared>, task: Task, mut child: Child) {
     let mut out = BufReader::new(child.stdout.take().unwrap()).split(b'\n');
     let mut err = BufReader::new(child.stderr.take().unwrap()).split(b'\n');
     let (mut out_open, mut err_open) = (true, true);
-    let (mut working, mut done) = (false, false);
+    let (mut working, mut done, mut claimed) = (false, false, false);
+    // How the Task ended, when it needs a hand-back: (outcome, reason, resets, kept).
+    let mut ending: Option<(String, String, Option<String>, Option<String>)> = None;
     while out_open || err_open {
         let (line, stdout) = tokio::select! {
             l = out.next_segment(), if out_open => (l, true),
@@ -407,25 +409,31 @@ async fn supervise(app: Arc<Shared>, task: Task, mut child: Child) {
                 working = true;
                 app.set_status(id, "working", None, None);
             }
+            Some("claim") if event["claimed"] == true && !claimed => {
+                claimed = true;
+                if let Err(e) = app.store.lock().unwrap().set_claimed(id) {
+                    eprintln!("task {id}: storing the claim: {e:#}");
+                }
+            }
             Some("result") => {
                 done = true;
                 let reason = event["reason"].as_str();
-                match event["outcome"].as_str() {
+                let failed = match event["outcome"].as_str() {
                     Some(s @ ("pr_opened" | "blocked")) => {
-                        app.set_status(id, s, reason, event["pr"].as_str())
+                        app.set_status(id, s, reason, event["pr"].as_str());
+                        None
                     }
-                    Some("failed") => app.set_status(
-                        id,
-                        "failed",
-                        Some(reason.unwrap_or("the Captain failed without a reason")),
-                        None,
+                    Some("failed") => Some(
+                        reason
+                            .unwrap_or("the Captain failed without a reason")
+                            .to_string(),
                     ),
-                    other => app.set_status(
-                        id,
-                        "failed",
-                        Some(&format!("unknown result outcome {other:?}")),
-                        None,
-                    ),
+                    other => Some(format!("unknown result outcome {other:?}")),
+                };
+                if let Some(reason) = failed {
+                    app.set_status(id, "failed", Some(&reason), None);
+                    let field = |k: &str| event[k].as_str().map(String::from);
+                    ending = Some(("failed".into(), reason, field("resets"), field("kept")));
                 }
             }
             _ => {}
@@ -443,6 +451,7 @@ async fn supervise(app: Arc<Shared>, task: Task, mut child: Child) {
         let event = json!({"type": "result", "outcome": "cancelled", "reason": reason});
         app.log(id, event.as_object().unwrap());
         app.set_status(id, "cancelled", Some(reason), None);
+        ending = Some(("cancelled".into(), reason.into(), None, None));
     } else {
         let how = match status {
             Ok(s) => match (s.code(), s.signal()) {
@@ -452,8 +461,30 @@ async fn supervise(app: Arc<Shared>, task: Task, mut child: Child) {
             },
             Err(e) => format!("(wait failed: {e})"),
         };
-        app.fail(id, &format!("exited {how} without a result"));
+        let reason = format!("exited {how} without a result");
+        app.fail(id, &reason);
+        ending = Some(("failed".into(), reason, None, None));
     }
+    if let Some((outcome, reason, resets, kept)) = ending.filter(|_| claimed) {
+        let (shared, task) = (app.clone(), task.clone());
+        let line = tokio::task::spawn_blocking(move || {
+            let end = tidepool_core::Ending {
+                outcome: &outcome,
+                reason: &reason,
+                resets: resets.as_deref(),
+                kept: kept.as_deref(),
+            };
+            tidepool_core::hand_back(shared.path.as_ref(), &task.repo, task.issue, &end)
+        })
+        .await
+        .expect("hand_back panicked");
+        let text = line.unwrap_or_else(|e| e);
+        app.log(
+            id,
+            json!({"type": "log", "text": text}).as_object().unwrap(),
+        );
+    }
+    // After the hand-back, so the repo's next Task never races it.
     app.release(&task.repo);
 }
 
