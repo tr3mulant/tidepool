@@ -225,16 +225,27 @@ pub struct Sse {
     buf: String,
 }
 
-/// One SSE frame: its `event:` name and `data:` parsed as JSON.
+/// One SSE frame: its `event:` name, `id:` and `data:` parsed as JSON.
 #[derive(Debug)]
 pub struct Frame {
     pub event: String,
+    pub id: Option<String>,
     pub data: serde_json::Value,
 }
 
 /// Open an SSE stream; panics unless it answers 200 `text/event-stream`.
 pub async fn sse(router: &Router, uri: &str) -> Sse {
-    let req = Request::get(uri).body(Body::empty()).unwrap();
+    sse_request(router, Request::get(uri).body(Body::empty()).unwrap()).await
+}
+
+/// Open an SSE stream resuming after `last_event_id` (sent as `Last-Event-ID`).
+pub async fn sse_after(router: &Router, uri: &str, last_event_id: &str) -> Sse {
+    let req = Request::get(uri).header("last-event-id", last_event_id);
+    sse_request(router, req.body(Body::empty()).unwrap()).await
+}
+
+async fn sse_request(router: &Router, req: Request<Body>) -> Sse {
+    let uri = req.uri().clone();
     let res = router.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK, "{uri}");
     let ct = res.headers()["content-type"].to_str().unwrap();
@@ -259,17 +270,19 @@ impl Sse {
         loop {
             while let Some(i) = self.buf.find("\n\n") {
                 let raw: String = self.buf.drain(..i + 2).collect();
-                let (mut event, mut data) = (String::from("message"), Vec::new());
+                let (mut event, mut id, mut data) = (String::from("message"), None, Vec::new());
                 for line in raw.lines() {
                     if let Some(v) = line.strip_prefix("event:") {
                         event = v.trim_start().to_string();
+                    } else if let Some(v) = line.strip_prefix("id:") {
+                        id = Some(v.trim_start().to_string());
                     } else if let Some(v) = line.strip_prefix("data:") {
                         data.push(v.strip_prefix(' ').unwrap_or(v));
                     }
                 }
                 if !data.is_empty() {
                     let data = serde_json::from_str(&data.join("\n")).unwrap();
-                    return Some(Frame { event, data });
+                    return Some(Frame { event, id, data });
                 }
             }
             let frame = self.body.frame().await?.unwrap();
