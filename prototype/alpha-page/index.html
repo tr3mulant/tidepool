@@ -1,0 +1,357 @@
+<!doctype html>
+<!--
+  PROTOTYPE — throwaway. Answers "The alpha web page" (tidepool#10): what should the alpha page look like?
+  Three variants of the alpha page, switchable via ?variant=A|B|C, on one static file.
+  No daemon: Tasks, issues and Events are faked in memory with the Event types from the
+  Daemon ↔ Worker protocol (tidepool#6). Type a message containing "fail" to see a gh error.
+  Run: python3 -m http.server -d prototype/alpha-page 8000  →  http://localhost:8000/?variant=A
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tidepool — alpha page prototype</title>
+<style>
+  :root { --bg:#f7f7f5; --panel:#fff; --ink:#1d1d1b; --dim:#77756f; --line:#e2e0da; --accent:#2462c9;
+          --ok:#1f8a4c; --warn:#b7791f; --bad:#c53030; --mono: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--ink); height:100vh; overflow:hidden; }
+  button { font:inherit; cursor:pointer; border:1px solid var(--line); background:var(--panel); border-radius:6px; padding:4px 10px; }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  select, textarea, input { font:inherit; border:1px solid var(--line); border-radius:6px; padding:6px 8px; background:var(--panel); color:var(--ink); }
+  textarea { resize:vertical; width:100%; }
+  a { color:var(--accent); }
+  .mono { font-family:var(--mono); font-size:12.5px; }
+  .dim { color:var(--dim); }
+  .err { color:var(--bad); font-size:13px; min-height:1em; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:99px; font-size:12px; border:1px solid currentColor; white-space:nowrap; }
+  .s-starting { color:var(--dim); } .s-working { color:var(--accent); } .s-pr_opened { color:var(--ok); }
+  .s-blocked { color:var(--warn); } .s-failed { color:var(--bad); } .s-cancelled { color:var(--dim); }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:currentColor; margin-right:6px; }
+  .s-working .dot, .s-starting .dot { animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity:.3 } }
+  /* event lines */
+  .ev { padding:2px 0; white-space:pre-wrap; word-break:break-word; }
+  .ev-text { font-size:14px; padding:6px 0; }
+  .ev-tool { font-family:var(--mono); font-size:12.5px; color:#5a4a9e; }
+  .ev-log { font-family:var(--mono); font-size:12px; color:var(--dim); }
+  .ev-mark { font-size:12px; color:var(--dim); border-top:1px dashed var(--line); margin-top:6px; padding-top:4px; }
+  .ev-outcome { margin-top:8px; padding:8px 10px; border-radius:6px; border:1px solid currentColor; }
+  .ts { color:var(--dim); font-family:var(--mono); font-size:11px; margin-right:8px; }
+  /* switcher */
+  #switcher { position:fixed; bottom:14px; left:50%; transform:translateX(-50%); z-index:99; display:flex; gap:10px; align-items:center;
+              background:#111; color:#fff; border-radius:99px; padding:6px 10px; box-shadow:0 4px 18px rgba(0,0,0,.35); font-size:13px; }
+  #switcher button { background:transparent; color:#fff; border:none; font-size:16px; padding:0 6px; }
+  #app { height:100vh; }
+
+  /* ---------- Variant A: repo column + Task tabs ---------- */
+  .A { display:grid; grid-template-columns:260px 1fr; height:100%; }
+  .A aside { border-right:1px solid var(--line); background:var(--panel); overflow:auto; padding:10px 0; }
+  .A .repo { padding:6px 14px; font-weight:600; cursor:pointer; }
+  .A .repo.sel, .A .tab.sel { background:#eaf0fb; }
+  .A .tab { padding:4px 14px 4px 28px; cursor:pointer; display:flex; align-items:center; gap:4px; font-size:13px; }
+  .A .tab span.t { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .A main { display:flex; flex-direction:column; min-height:0; }
+  .A header { padding:12px 18px; border-bottom:1px solid var(--line); display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  .A .body { flex:1; overflow:auto; padding:12px 18px 70px; }
+  .A .send { border-top:1px solid var(--line); padding:12px 18px 60px; background:var(--panel); }
+  .A table { border-collapse:collapse; width:100%; } .A td { padding:6px 8px; border-bottom:1px solid var(--line); }
+  .A tr.click { cursor:pointer; } .A tr.click:hover { background:#f0f0ec; }
+
+  /* ---------- Variant B: chat feed ---------- */
+  .B { display:flex; flex-direction:column; height:100%; }
+  .B .top { padding:10px 18px; border-bottom:1px solid var(--line); display:flex; gap:8px; align-items:center; background:var(--panel); flex-wrap:wrap; }
+  .B .chip { border-radius:99px; padding:2px 10px; } .B .chip.sel { background:var(--ink); color:#fff; }
+  .B .feed { flex:1; overflow:auto; padding:18px 0 20px; }
+  .B .col { max-width:780px; margin:0 auto; padding:0 16px; }
+  .B .msg { margin:22px 0 6px auto; max-width:80%; background:var(--accent); color:#fff; padding:8px 12px; border-radius:12px 12px 2px 12px; white-space:pre-wrap; }
+  .B .msgmeta { text-align:right; font-size:12px; }
+  .B .reply { background:var(--panel); border:1px solid var(--line); border-radius:12px 12px 12px 2px; padding:10px 14px; margin-top:6px; }
+  .B .replyhead { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .B .send { border-top:1px solid var(--line); background:var(--panel); padding:12px 0 60px; }
+
+  /* ---------- Variant C: ops console ---------- */
+  .C { display:flex; flex-direction:column; height:100%; background:#14161a; color:#d8dadf; }
+  .C .bar { display:flex; gap:8px; padding:10px 14px; border-bottom:1px solid #2a2d33; align-items:flex-start; flex-wrap:wrap; }
+  .C .bar select, .C .bar textarea { background:#1d2026; color:#d8dadf; border-color:#2a2d33; }
+  .C .bar textarea { flex:1; min-width:200px; height:34px; }
+  .C .bar textarea:focus { height:110px; }
+  .C .split { flex:1; display:grid; grid-template-columns:minmax(300px,40%) 1fr; min-height:0; }
+  .C .list { overflow:auto; border-right:1px solid #2a2d33; }
+  .C table { border-collapse:collapse; width:100%; font-size:13px; }
+  .C th { text-align:left; font-weight:500; color:#8a8e97; padding:6px 10px; position:sticky; top:0; background:#14161a; border-bottom:1px solid #2a2d33; }
+  .C td { padding:6px 10px; border-bottom:1px solid #22252b; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:220px; }
+  .C tr.sel { background:#232a3a; } .C tbody tr { cursor:pointer; }
+  .C .term { display:flex; flex-direction:column; min-height:0; }
+  .C .termhead { padding:8px 14px; border-bottom:1px solid #2a2d33; display:flex; gap:12px; align-items:center; flex-wrap:wrap; font-size:13px; }
+  .C .termbody { flex:1; overflow:auto; padding:10px 14px 70px; font-family:var(--mono); font-size:12.5px; }
+  .C .ev-text { font-family:var(--mono); font-size:12.5px; color:#f0f1f4; padding:2px 0; }
+  .C .ev-tool { color:#b39df5; } .C .ev-log { color:#7c818b; } .C .ev-mark { border-color:#2a2d33; }
+  .C button { background:#1d2026; color:#d8dadf; border-color:#2a2d33; }
+  .C button.primary { background:var(--accent); color:#fff; }
+  .C .counts { margin-left:auto; display:flex; gap:10px; font-size:12px; }
+  .C a { color:#7fa8f0; }
+
+  @media (max-width: 700px) {
+    .A { grid-template-columns:1fr; grid-template-rows:auto 1fr; } .A aside { max-height:30vh; }
+    .C .split { grid-template-columns:1fr; grid-template-rows:40% 60%; }
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="switcher"><button id="prev">←</button><span id="vlabel"></span><button id="next">→</button></div>
+<script>
+// ===== fake daemon state (in memory) =====
+const REPOS = ['tr3mulant/tidepool', 'tr3mulant/sandcastle-factory'];   // from tidepool.toml `repos`
+let nextIssue = 40, nextTask = 1;
+const tasks = [];                                   // newest last
+const now = () => new Date();
+const hhmmss = d => d.toTimeString().slice(0, 8);
+
+function makeTask(repo, message, opts = {}) {
+  const t = { id: nextTask++, repo, issue: opts.issue ?? nextIssue++, title: message.split('\n')[0].slice(0, 256),
+              body: message, status: 'starting', reason: null, pr_url: null, events: [], seq: 0,
+              created: opts.created ?? now(), script: script(opts.ending ?? pick(['pr_opened', 'pr_opened', 'blocked', 'failed'])) };
+  tasks.push(t);
+  return t;
+}
+function pick(a) { return a[Math.floor(Math.random() * a.length)]; }
+function push(t, ev) {
+  ev = { seq: ++t.seq, ts: now(), ...ev };
+  t.events.push(ev);
+  if (ev.type === 'working') t.status = 'working';
+  if (ev.type === 'outcome') { t.status = ev.outcome; t.reason = ev.reason ?? null; t.pr_url = ev.pr_url ?? null; }
+}
+// Event script per protocol (#6): stderr log lines, claimed, working, text/tool, outcome
+function script(ending) {
+  const s = [
+    { type: 'log', line: '#1 [internal] load build definition from Dockerfile' },
+    { type: 'log', line: '#2 [internal] load metadata for docker.io/library/node:22' },
+    { type: 'claimed' },
+    { type: 'log', line: '#5 [3/6] RUN npm ci  (cached)' },
+    { type: 'log', line: 'sandbox: cloning into /work …' },
+    { type: 'working' },
+  ];
+  const steps = [
+    ['text', 'Reading the issue and the repo layout to find where this belongs.'],
+    ['tool', 'Bash', '{"command":"ls -la && cat README.md"}'],
+    ['tool', 'Read', '{"file_path":"src/main.ts"}'],
+    ['text', 'The entry point parses argv by hand. I\'ll add the flag next to `--fresh` and thread it through.'],
+    ['tool', 'Edit', '{"file_path":"src/main.ts","old_string":"--fresh","new_string":"--fresh|--events"}'],
+    ['tool', 'Bash', '{"command":"npm test"}'],
+    ['text', 'Tests pass (14/14). Writing the commit and opening a PR.'],
+    ['tool', 'Bash', '{"command":"git commit -am \\"Add --events flag\\" && gh pr create --fill"}'],
+  ];
+  let it = 1;
+  for (const [k, a, b] of steps) {
+    s.push(k === 'text' ? { type: 'text', message: a, iteration: it } : { type: 'tool', name: a, args: b, iteration: it });
+    if (k === 'text' && Math.random() < .3) it++;
+  }
+  if (ending === 'pr_opened') s.push({ type: 'outcome', outcome: 'pr_opened', pr_url: 'https://github.com/x/y/pull/' + (50 + nextTask), log_path: '.sandcastle/logs/run.log' });
+  if (ending === 'blocked') s.push({ type: 'outcome', outcome: 'blocked', reason: 'Needs a decision: should --events imply --fresh?' });
+  if (ending === 'failed') s.push({ type: 'outcome', outcome: 'failed', reason: 'AgentIdleTimeoutError' });
+  return s;
+}
+function cancel(t) {
+  if (!['starting', 'working'].includes(t.status)) return;
+  t.script = [];
+  push(t, { type: 'log', line: 'tidepoold: SIGTERM sent' });
+  t.status = 'cancelled';
+  update();
+}
+// seed: two finished, one live
+(function seed() {
+  const done = makeTask(REPOS[0], 'Add GLOSSARY.md with alpha terms\n\nCapture Target Repo, Task, Worker, Event.', { ending: 'pr_opened', created: new Date(Date.now() - 3600e3) });
+  while (done.script.length) push(done, done.script.shift());
+  const f = makeTask(REPOS[1], 'Stream events as JSONL\n\nAdd an --events flag to work.ts.', { ending: 'failed', created: new Date(Date.now() - 1800e3) });
+  while (f.script.length) push(f, f.script.shift());
+  makeTask(REPOS[1], 'Move the claim to the host\n\nRun the gate before the image build.', { ending: 'blocked' });
+})();
+// tick: each live Task emits its next Event
+setInterval(() => {
+  let changed = false;
+  for (const t of tasks) if (t.script.length) { push(t, t.script.shift()); changed = true; }
+  if (changed) update();
+}, 900);
+
+// fake `gh issue create`
+function send(repo, message) {
+  if (!repo) return { error: 'Pick a Target Repo.' };
+  if (!message.trim()) return { error: 'Empty message.' };
+  if (/fail/i.test(message)) return { error: 'gh issue create failed: HTTP 403: Resource not accessible by integration (no Task was created)' };
+  const t = makeTask(repo, message.trim());
+  update();
+  return { task: t };
+}
+
+// ===== shared bits =====
+const h = (html) => { const d = document.createElement('div'); d.innerHTML = html.trim(); return d.firstElementChild; };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const statusPill = t => `<span class="pill s-${t.status}"><span class="dot"></span>${t.status.replace('_', ' ')}</span>`;
+const issueLink = t => `<a href="https://github.com/${t.repo}/issues/${t.issue}" target="_blank">${esc(t.repo.split('/')[1])}#${t.issue}</a>`;
+const live = t => ['starting', 'working'].includes(t.status);
+const ago = d => { const s = Math.round((Date.now() - d) / 1000); return s < 60 ? s + 's' : s < 3600 ? Math.round(s / 60) + 'm' : Math.round(s / 3600) + 'h'; };
+function evHtml(e, showTs = true) {
+  const ts = showTs ? `<span class="ts">${hhmmss(e.ts)}</span>` : '';
+  switch (e.type) {
+    case 'log': return `<div class="ev ev-log">${ts}${esc(e.line)}</div>`;
+    case 'claimed': return `<div class="ev ev-mark">${ts}issue claimed</div>`;
+    case 'working': return `<div class="ev ev-mark">${ts}Captain started working</div>`;
+    case 'text': return `<div class="ev ev-text">${ts}${esc(e.message)}</div>`;
+    case 'tool': return `<div class="ev ev-tool">${ts}▸ ${esc(e.name)} ${esc(e.args)}</div>`;
+    case 'outcome': return `<div class="ev ev-outcome s-${e.outcome}">${ts}<b>${e.outcome.replace('_', ' ')}</b>
+      ${e.reason ? ' — ' + esc(e.reason) : ''}${e.pr_url ? ` — <a href="${e.pr_url}" target="_blank">${e.pr_url}</a>` : ''}</div>`;
+  }
+}
+// keep a log scrolled to bottom if the user was already there
+function fillLog(el, html) {
+  const stick = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  el.innerHTML = html;
+  if (stick) el.scrollTop = el.scrollHeight;
+}
+// send box: dropdown + textarea (decided in "Chat to issue", #8)
+function sendBox(opts = {}) {
+  const box = h(`<form style="display:flex; flex-direction:column; gap:6px">
+    <div style="display:flex; gap:8px; align-items:flex-start; flex-wrap:wrap">
+      <select required><option value="">Target Repo…</option>${REPOS.map(r => `<option ${r === opts.repo ? 'selected' : ''}>${r}</option>`).join('')}</select>
+      <textarea rows="${opts.rows ?? 3}" style="flex:1; min-width:200px" placeholder="Short title on the first line&#10;&#10;Then the details…"></textarea>
+      <button class="primary">Send</button>
+    </div><div class="err"></div></form>`);
+  const [sel, ta, , err] = [box.querySelector('select'), box.querySelector('textarea'), 0, box.querySelector('.err')];
+  box.onsubmit = ev => {
+    ev.preventDefault();
+    const r = send(sel.value, ta.value);
+    err.textContent = r.error ?? '';
+    if (r.task) { ta.value = ''; opts.onSent?.(r.task); }
+  };
+  ta.onkeydown = ev => { if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) box.requestSubmit(); };
+  return box;
+}
+
+// ===== Variant A: repo column + a tab per Task (the layout from the map) =====
+const A = { name: 'Repo column + Task tabs', sel: { repo: REPOS[0], task: null },
+  mount(root) {
+    root.innerHTML = `<div class="A"><aside></aside><main><header></header><div class="body"></div><div class="send"></div></main></div>`;
+    this.update();
+  },
+  update() {
+    const root = document.querySelector('.A'); const s = this.sel;
+    root.querySelector('aside').innerHTML = REPOS.map(r => `
+      <div class="repo ${s.repo === r && !s.task ? 'sel' : ''}" data-repo="${r}">${esc(r)}</div>
+      ${tasks.filter(t => t.repo === r).slice().reverse().map(t => `
+        <div class="tab s-${t.status} ${s.task === t.id ? 'sel' : ''}" data-task="${t.id}">
+          <span class="dot"></span><span class="t" style="color:var(--ink)">#${t.issue} ${esc(t.title)}</span></div>`).join('')}`).join('');
+    root.querySelectorAll('[data-repo]').forEach(e => e.onclick = () => { s.repo = e.dataset.repo; s.task = null; this.update(); });
+    root.querySelectorAll('[data-task]').forEach(e => e.onclick = () => { s.task = +e.dataset.task; this.update(); });
+    const head = root.querySelector('header'), body = root.querySelector('.body'), sendEl = root.querySelector('.send');
+    const t = tasks.find(x => x.id === s.task);
+    if (t) {
+      head.innerHTML = `<b>#${t.issue} ${esc(t.title)}</b> ${statusPill(t)} ${issueLink(t)}
+        ${t.pr_url ? `<a href="${t.pr_url}" target="_blank">PR</a>` : ''}
+        ${live(t) ? '<button style="margin-left:auto" id="cancel">Cancel</button>' : ''}`;
+      head.querySelector('#cancel')?.addEventListener('click', () => cancel(t));
+      fillLog(body, t.events.map(e => evHtml(e)).join(''));
+      sendEl.style.display = 'none';
+    } else {
+      const rt = tasks.filter(x => x.repo === s.repo).slice().reverse();
+      head.innerHTML = `<b>${esc(s.repo)}</b><span class="dim">${rt.filter(live).length} running · ${rt.length} Tasks</span>`;
+      body.innerHTML = rt.length ? `<table>${rt.map(x => `<tr class="click" data-open="${x.id}">
+        <td>${statusPill(x)}</td><td>#${x.issue}</td><td>${esc(x.title)}</td><td class="dim">${x.reason ? esc(x.reason) : ''}</td><td class="dim">${ago(x.created)}</td></tr>`).join('')}</table>`
+        : '<p class="dim">No Tasks yet. Send a message below.</p>';
+      body.querySelectorAll('[data-open]').forEach(e => e.onclick = () => { s.task = +e.dataset.open; this.update(); });
+      sendEl.style.display = '';
+      if (sendEl.dataset.repo !== s.repo) {      // remount only on repo change so typing survives ticks
+        sendEl.dataset.repo = s.repo; sendEl.innerHTML = '';
+        sendEl.append(sendBox({ repo: s.repo, onSent: nt => { s.task = nt.id; this.update(); } }));
+      }
+    }
+  } };
+
+// ===== Variant B: chat feed — message bubble, the reply is the live log =====
+const B = { name: 'Chat feed', filter: null, open: new Set(),
+  mount(root) {
+    root.innerHTML = `<div class="B"><div class="top"></div><div class="feed"><div class="col"></div></div><div class="send"><div class="col"></div></div></div>`;
+    root.querySelector('.send .col').append(sendBox({ rows: 2, onSent: t => { this.open.add(t.id); this.update(); } }));
+    this.update();
+  },
+  update() {
+    const root = document.querySelector('.B');
+    root.querySelector('.top').innerHTML = `<b style="margin-right:8px">tidepool</b>` +
+      [null, ...REPOS].map(r => `<button class="chip ${this.filter === r ? 'sel' : ''}" data-f="${r ?? ''}">${r ?? 'All repos'}</button>`).join('') +
+      `<span class="dim" style="margin-left:auto">${tasks.filter(live).length} running</span>`;
+    root.querySelectorAll('[data-f]').forEach(e => e.onclick = () => { this.filter = e.dataset.f || null; this.update(); });
+    const feed = root.querySelector('.feed');
+    const shown = tasks.filter(t => !this.filter || t.repo === this.filter);
+    const html = shown.map(t => {
+      const expanded = live(t) || this.open.has(t.id);
+      const evs = expanded ? t.events : [];
+      const last = t.events.filter(e => e.type === 'text').at(-1);
+      return `<div class="msg">${esc(t.body)}</div>
+        <div class="msgmeta dim">${issueLink(t)} · ${ago(t.created)} ago</div>
+        <div class="reply">
+          <div class="replyhead">${statusPill(t)}
+            ${t.pr_url ? `<a href="${t.pr_url}" target="_blank">PR</a>` : ''}
+            ${t.reason ? `<span class="dim">${esc(t.reason)}</span>` : ''}
+            <span style="margin-left:auto"></span>
+            ${live(t) ? `<button data-cancel="${t.id}">Cancel</button>` : `<button data-tog="${t.id}">${expanded ? 'Hide log' : 'Show log'}</button>`}
+          </div>
+          ${expanded ? `<div style="margin-top:8px">${evs.map(e => evHtml(e, false)).join('')}</div>`
+                     : last ? `<div class="dim" style="margin-top:6px">${esc(last.message)}</div>` : ''}
+        </div>`;
+    }).join('');
+    fillLog(feed, `<div class="col">${html}</div>`);
+    feed.querySelectorAll('[data-cancel]').forEach(e => e.onclick = () => cancel(tasks.find(t => t.id === +e.dataset.cancel)));
+    feed.querySelectorAll('[data-tog]').forEach(e => e.onclick = () => { const id = +e.dataset.tog; this.open.has(id) ? this.open.delete(id) : this.open.add(id); this.update(); });
+  } };
+
+// ===== Variant C: ops console — command bar, Task table, terminal log =====
+const C = { name: 'Ops console', sel: null, types: new Set(['log', 'claimed', 'working', 'text', 'tool', 'outcome']),
+  mount(root) {
+    root.innerHTML = `<div class="C"><div class="bar"></div><div class="split"><div class="list"></div><div class="term"><div class="termhead"></div><div class="termbody"></div></div></div></div>`;
+    const bar = root.querySelector('.bar');
+    bar.append(sendBox({ rows: 1, onSent: t => { this.sel = t.id; this.update(); } }));
+    bar.firstElementChild.style.flex = '1';
+    this.sel = tasks.find(live)?.id ?? tasks.at(-1)?.id;
+    this.update();
+  },
+  update() {
+    const root = document.querySelector('.C');
+    const cnt = s => tasks.filter(t => t.status === s).length;
+    root.querySelector('.list').innerHTML = `<table><thead><tr><th>status</th><th>issue</th><th>title</th><th>age</th></tr></thead><tbody>
+      ${tasks.slice().reverse().map(t => `<tr class="${t.id === this.sel ? 'sel' : ''}" data-id="${t.id}">
+        <td>${statusPill(t)}</td><td>${issueLink(t)}</td><td title="${esc(t.title)}">${esc(t.title)}</td><td>${ago(t.created)}</td></tr>`).join('')}</tbody></table>`;
+    root.querySelectorAll('tbody tr').forEach(e => e.onclick = ev => { if (ev.target.tagName !== 'A') { this.sel = +e.dataset.id; this.update(); } });
+    const t = tasks.find(x => x.id === this.sel);
+    const head = root.querySelector('.termhead');
+    head.innerHTML = t ? `${statusPill(t)} <b>${esc(t.repo)}#${t.issue}</b>
+      ${t.pr_url ? `<a href="${t.pr_url}" target="_blank">PR</a>` : ''}
+      ${live(t) ? `<button id="cancel">Cancel</button>` : ''}
+      <span class="counts">${['log', 'text', 'tool'].map(k => `<label><input type="checkbox" data-k="${k}" ${this.types.has(k) ? 'checked' : ''}> ${k}</label>`).join('')}
+        <span>· ${cnt('working') + cnt('starting')} live · ${cnt('pr_opened')} PR · ${cnt('blocked')} blocked · ${cnt('failed')} failed</span></span>` : '';
+    head.querySelector('#cancel')?.addEventListener('click', () => cancel(t));
+    head.querySelectorAll('[data-k]').forEach(e => e.onchange = () => { e.checked ? this.types.add(e.dataset.k) : this.types.delete(e.dataset.k); this.update(); });
+    fillLog(root.querySelector('.termbody'), t ? t.events.filter(e => this.types.has(e.type)).map(e => `<div>${evHtml(e)}</div>`).join('') : '<span class="dim">no Task selected</span>');
+  } };
+
+// ===== switcher =====
+const VARIANTS = { A, B, C }, KEYS = Object.keys(VARIANTS);
+let cur = new URLSearchParams(location.search).get('variant');
+if (!KEYS.includes(cur)) cur = 'A';
+function render() { VARIANTS[cur].mount(document.getElementById('app')); document.getElementById('vlabel').textContent = `${cur} (${VARIANTS[cur].name})`; }
+function update() { VARIANTS[cur].update(); }
+function go(d) {
+  cur = KEYS[(KEYS.indexOf(cur) + d + KEYS.length) % KEYS.length];
+  const u = new URL(location); u.searchParams.set('variant', cur); history.replaceState(null, '', u);
+  render();
+}
+document.getElementById('prev').onclick = () => go(-1);
+document.getElementById('next').onclick = () => go(1);
+addEventListener('keydown', e => {
+  if (e.target.closest('input, textarea, select, [contenteditable]')) return;
+  if (e.key === 'ArrowLeft') go(-1); if (e.key === 'ArrowRight') go(1);
+});
+render();
+</script>
+</body>
+</html>
