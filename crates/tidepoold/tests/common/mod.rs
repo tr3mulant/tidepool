@@ -162,3 +162,64 @@ pub async fn send(router: &Router, req: Request<Body>) -> (StatusCode, String) {
 pub async fn get(router: &Router, uri: &str) -> (StatusCode, String) {
     send(router, Request::get(uri).body(Body::empty()).unwrap()).await
 }
+
+/// An open SSE response, read one frame at a time.
+pub struct Sse {
+    body: Body,
+    buf: String,
+}
+
+/// One SSE frame: its `event:` name and `data:` parsed as JSON.
+#[derive(Debug)]
+pub struct Frame {
+    pub event: String,
+    pub data: serde_json::Value,
+}
+
+/// Open an SSE stream; panics unless it answers 200 `text/event-stream`.
+pub async fn sse(router: &Router, uri: &str) -> Sse {
+    let req = Request::get(uri).body(Body::empty()).unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "{uri}");
+    let ct = res.headers()["content-type"].to_str().unwrap();
+    assert!(ct.starts_with("text/event-stream"), "{uri}: {ct}");
+    Sse {
+        body: res.into_body(),
+        buf: String::new(),
+    }
+}
+
+impl Sse {
+    /// The next frame (comments/keep-alives skipped). Panics after 5 s or if the stream ends.
+    pub async fn next(&mut self) -> Frame {
+        tokio::time::timeout(std::time::Duration::from_secs(5), self.read())
+            .await
+            .expect("no SSE frame within 5 s")
+            .expect("SSE stream ended")
+    }
+
+    /// The next frame, or `None` once the stream has ended.
+    pub async fn read(&mut self) -> Option<Frame> {
+        loop {
+            while let Some(i) = self.buf.find("\n\n") {
+                let raw: String = self.buf.drain(..i + 2).collect();
+                let (mut event, mut data) = (String::from("message"), Vec::new());
+                for line in raw.lines() {
+                    if let Some(v) = line.strip_prefix("event:") {
+                        event = v.trim_start().to_string();
+                    } else if let Some(v) = line.strip_prefix("data:") {
+                        data.push(v.strip_prefix(' ').unwrap_or(v));
+                    }
+                }
+                if !data.is_empty() {
+                    let data = serde_json::from_str(&data.join("\n")).unwrap();
+                    return Some(Frame { event, data });
+                }
+            }
+            let frame = self.body.frame().await?.unwrap();
+            if let Ok(bytes) = frame.into_data() {
+                self.buf.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+    }
+}

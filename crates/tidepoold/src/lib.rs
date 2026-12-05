@@ -10,13 +10,17 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result, bail};
 use axum::extract::State;
 use axum::http::{StatusCode, Uri, header};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use include_dir::{Dir, include_dir};
 use serde::Deserialize;
 use serde_json::json;
-use tidepool_core::{Config, Store};
+use tidepool_core::{Config, Store, Task};
+use tokio::sync::broadcast;
+use tokio_stream::StreamExt;
+use tokio_stream::wrappers::BroadcastStream;
 
 /// Port used when `--listen` names no port.
 pub const DEFAULT_PORT: u16 = 7323;
@@ -60,6 +64,7 @@ impl Daemon {
                 config,
                 store: Mutex::new(store),
                 path: opts.path,
+                tasks: broadcast::channel(256).0,
             }),
             _lock: lock,
         })
@@ -67,8 +72,8 @@ impl Daemon {
 
     pub fn router(&self) -> Router {
         Router::new()
-            .route("/api/repos", get(repos))
             .route("/api/tasks", post(create_task))
+            .route("/api/tasks/stream", get(task_stream))
             .fallback(page)
             .with_state(self.shared.clone())
     }
@@ -79,17 +84,14 @@ struct Shared {
     config: Config,
     store: Mutex<Store>,
     path: Option<OsString>,
+    /// Every Task change, as the whole Task. Send after the store write.
+    tasks: broadcast::Sender<Task>,
 }
 
 type App = State<Arc<Shared>>;
 
 fn error(status: StatusCode, msg: impl Into<String>) -> Response {
     (status, Json(json!({ "error": msg.into() }))).into_response()
-}
-
-/// The Target Repos from config, for the page's dropdown.
-async fn repos(State(app): App) -> Json<Vec<String>> {
-    Json(app.config.repos.clone())
 }
 
 #[derive(Deserialize)]
@@ -123,9 +125,33 @@ async fn create_task(State(app): App, Json(req): Json<NewTask>) -> Response {
     .await
     .expect("create_task panicked");
     match result {
-        Ok(task) => (StatusCode::CREATED, Json(task)).into_response(),
+        Ok(task) => {
+            let _ = app.tasks.send(task.clone()); // Err = no subscribers
+            (StatusCode::CREATED, Json(task)).into_response()
+        }
         Err(res) => res,
     }
+}
+
+/// `GET /api/tasks/stream`: `snapshot {repos, tasks}`, then `task {…}` on every change.
+async fn task_stream(State(app): App) -> Response {
+    // Subscribe before reading, so no change falls between the snapshot and the live feed.
+    let live = BroadcastStream::new(app.tasks.subscribe());
+    let tasks = match app.store.lock().unwrap().tasks() {
+        Ok(t) => t,
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    };
+    let snapshot = Event::default()
+        .event("snapshot")
+        .json_data(json!({ "repos": app.config.repos, "tasks": tasks }));
+    // A lagging client would miss changes: end its stream instead; its reconnect
+    // gets a fresh snapshot.
+    let live = live
+        .map_while(Result::ok)
+        .map(|t| Event::default().event("task").json_data(t));
+    Sse::new(tokio_stream::once(snapshot).chain(live))
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 /// Serves the embedded page; unknown paths get `index.html`.

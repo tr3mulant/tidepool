@@ -29,6 +29,39 @@ main {
   color: var(--muted);
 }
 
+.tasks {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.tasks th,
+.tasks td {
+  text-align: left;
+  padding: 4px 8px;
+}
+
+.tasks th {
+  color: var(--muted);
+  font-weight: normal;
+}
+
+.tasks a {
+  color: var(--accent);
+}
+
+.badge {
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  padding: 0 6px;
+}
+
+.status-starting { color: var(--status-starting); }
+.status-working { color: var(--status-working); }
+.status-pr_opened { color: var(--status-pr_opened); }
+.status-blocked { color: var(--status-blocked); }
+.status-failed { color: var(--status-failed); }
+.status-cancelled { color: var(--status-cancelled); }
+
 .send-bar {
   padding: 12px 16px;
   background: var(--surface);

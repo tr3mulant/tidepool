@@ -1,22 +1,15 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
 
 /** Target Repo dropdown + message box. A send creates an issue and a Task. */
-export function SendBar() {
-  const [repos, setRepos] = useState<string[]>([]);
+export function SendBar({ repos }: { repos: string[] }) {
   const [repo, setRepo] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
 
   useEffect(() => {
-    fetch("/api/repos")
-      .then((r) => r.json())
-      .then((rs: string[]) => {
-        setRepos(rs);
-        setRepo((cur) => cur || rs[0] || "");
-      })
-      .catch((e) => setError(`loading repos: ${e}`));
-  }, []);
+    setRepo((cur) => (repos.includes(cur) ? cur : repos[0] || ""));
+  }, [repos]);
 
   async function send() {
     if (sending) return;

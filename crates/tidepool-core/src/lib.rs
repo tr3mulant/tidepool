@@ -77,22 +77,37 @@ impl Store {
                      strftime('%Y-%m-%dT%H:%M:%fZ'), strftime('%Y-%m-%dT%H:%M:%fZ'))
              RETURNING id, repo, issue, issue_url, title, status, reason, pr_url, created_at, updated_at",
             (repo, issue.number, &issue.url, title),
-            |r| {
-                Ok(Task {
-                    id: r.get(0)?,
-                    repo: r.get(1)?,
-                    issue: r.get(2)?,
-                    issue_url: r.get(3)?,
-                    title: r.get(4)?,
-                    status: r.get(5)?,
-                    reason: r.get(6)?,
-                    pr_url: r.get(7)?,
-                    created_at: r.get(8)?,
-                    updated_at: r.get(9)?,
-                })
-            },
+            task_row,
         )?)
     }
+
+    /// Every Task, oldest first.
+    pub fn tasks(&self) -> Result<Vec<Task>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, repo, issue, issue_url, title, status, reason, pr_url, created_at, updated_at
+             FROM tasks ORDER BY id",
+        )?;
+        let tasks = stmt
+            .query_map((), task_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(tasks)
+    }
+}
+
+/// A Task from a row of `id, repo, issue, issue_url, title, status, reason, pr_url, created_at, updated_at`.
+fn task_row(r: &rusqlite::Row) -> rusqlite::Result<Task> {
+    Ok(Task {
+        id: r.get(0)?,
+        repo: r.get(1)?,
+        issue: r.get(2)?,
+        issue_url: r.get(3)?,
+        title: r.get(4)?,
+        status: r.get(5)?,
+        reason: r.get(6)?,
+        pr_url: r.get(7)?,
+        created_at: r.get(8)?,
+        updated_at: r.get(9)?,
+    })
 }
 
 /// A Task as the page sees it.

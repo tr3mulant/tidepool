@@ -124,11 +124,3 @@ async fn gh_failure_is_502_with_its_stderr_and_stores_no_task() {
     assert_eq!(status, StatusCode::CREATED, "{task}");
     assert_eq!(task["id"], 1);
 }
-
-#[tokio::test]
-async fn repos_lists_the_configured_target_repos() {
-    let h = Harness::new();
-    let (status, body) = common::get(&h.start().router(), "/api/repos").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, format!("[{REPO:?}]"));
-}
