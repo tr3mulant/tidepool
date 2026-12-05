@@ -4,7 +4,6 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use axum::Router;
@@ -184,9 +183,23 @@ impl Harness {
     }
 }
 
+/// Written by a `/bin/sh` child, never by this process: a write fd opened here is
+/// copied into every child another test thread forks and stays open until that child
+/// execs, so exec'ing the script in that window fails with ETXTBSY ("text file busy").
+/// A temp file + rename doesn't help (the copied fd still points at the inode).
 fn write_script(path: &Path, body: &str) {
-    fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut sh = Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = sh.stdin.take().unwrap();
+    write!(stdin, "#!/bin/sh\n{body}\n").unwrap();
+    drop(stdin);
+    assert!(sh.wait().unwrap().success(), "writing {path:?} failed");
 }
 
 /// Send one request to the router; returns status and body text.
