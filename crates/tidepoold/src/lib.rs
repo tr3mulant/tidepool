@@ -71,6 +71,7 @@ impl Daemon {
             ),
             Err(TryLockError::Error(e)) => return Err(e).context("locking data dir"),
         }
+        preflight(&config.factory, opts.path.as_deref())?;
         let token = load_token(&opts.data.join("token"))?;
         let store = Store::open(&opts.data.join("tidepool.db"))?;
         Ok(Daemon {
@@ -119,6 +120,43 @@ impl Drop for Daemon {
 fn signal_group(pgid: i32, sig: i32) {
     // SAFETY: kill(2) has no memory-safety preconditions.
     unsafe { libc::kill(-pgid, sig) };
+}
+
+/// Fails, naming what's missing, unless a Captain could run: the factory checkout
+/// with its `tsx` and `.env`, `node` on PATH, a logged-in `gh` and a reachable `docker`.
+fn preflight(factory: &Path, path: Option<&std::ffi::OsStr>) -> Result<()> {
+    if !factory.is_dir() {
+        bail!("factory dir {} does not exist", factory.display());
+    }
+    for file in ["node_modules/.bin/tsx", ".env"] {
+        let p = factory.join(file);
+        if !p.is_file() {
+            bail!("{} does not exist", p.display());
+        }
+    }
+    for (prog, args) in [
+        ("node", &["--version"][..]),
+        ("gh", &["auth", "status"]),
+        ("docker", &["info"]),
+    ] {
+        let mut cmd = std::process::Command::new(prog);
+        cmd.args(args).stdin(Stdio::null());
+        if let Some(p) = path {
+            cmd.env("PATH", p);
+        }
+        let shown = format!("{prog} {}", args.join(" "));
+        match cmd.output() {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => bail!(
+                "`{shown}` failed ({}): {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+            Err(e) if e.kind() == ErrorKind::NotFound => bail!("`{prog}` is not on PATH"),
+            Err(e) => return Err(e).with_context(|| format!("running `{shown}`")),
+        }
+    }
+    Ok(())
 }
 
 /// Reads the setup token, creating a random one (0600) on first start.

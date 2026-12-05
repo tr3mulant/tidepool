@@ -4,7 +4,89 @@ A multi-project agent orchestrator. You chat with it, and it spins up sandboxed 
 
 It has a Rust core, uses [Sandcastle](https://github.com/tr3mulant/sandcastle-factory) workers, runs Docker sandboxes locally or remotely, and takes pluggable LLM backends and skill packs.
 
-> Status: planning. See the research in [sandcastle-factory#13](https://github.com/tr3mulant/sandcastle-factory/pull/13).
+> Status: alpha. `tidepoold` serves one page: pick a Target Repo, type a message, and it becomes a `ready-for-agent` issue that one Captain (a sandcastle-factory run) works on while you watch its log.
+
+## Requirements
+
+- Run `tidepoold` as **your own user**, not root. Captains run under it, and so do the issues it creates.
+- That user is in the **`docker` group** (`docker info` works without sudo).
+- **`node`** is on the daemon's `PATH`.
+- **`gh auth login`** done for that user. Issues are created under your account.
+- A **sandcastle-factory** checkout at or after the merge of [tr3mulant/sandcastle-factory#56](https://github.com/tr3mulant/sandcastle-factory/pull/56) (the `--events` mode), with `npm ci` run and its `.env` filled in. Earlier commits don't speak the protocol the daemon expects. Updating the factory is a manual step; do it while no Tasks run.
+
+On start, `tidepoold` checks all of this: the factory dir, `<factory>/node_modules/.bin/tsx`, `<factory>/.env`, `node` on `PATH`, `gh auth status`, `docker info`. If anything fails, it exits non-zero and names what's missing.
+
+## Build
+
+```sh
+./build.sh   # npm ci + vite build in web/, then cargo build --release
+```
+
+The page is embedded in the binary: `target/release/tidepoold`.
+
+## Configure
+
+`tidepool.toml` holds just the factory path and the Target Repos. It's read once at startup, so edits need a restart.
+
+```toml
+factory = "/home/you/src/sandcastle-factory"
+repos = ["you/widgets", "you/gadgets"]
+```
+
+Each Target Repo needs a `ready-for-agent` label, or creating the issue fails and the page shows gh's error.
+
+## Run
+
+```sh
+tidepoold [--config ./tidepool.toml] [--data ./.tidepool/] [--listen 127.0.0.1:7323]
+```
+
+| Flag | Default | |
+|---|---|---|
+| `--config` | `./tidepool.toml` | a missing file is an error |
+| `--data` | `./.tidepool/` | created `0700`; holds `tidepool.db`, `token`, `lock`. One daemon per data dir. |
+| `--listen` | `127.0.0.1:7323` | loopback only (`127.0.0.1`, `::1`, …); a bare IP uses port 7323 |
+
+Each time it starts, it prints a login URL with the setup token (`http://127.0.0.1:7323/login?token=…`). Open it once per device. To log every device out, delete `<data>/token` and restart.
+
+### systemd user unit
+
+A user unit doesn't get your shell's `PATH`, so a mise/nvm-managed `node` won't be found unless you set it. Example `~/.config/systemd/user/tidepoold.service`:
+
+```ini
+[Unit]
+Description=tidepool daemon
+After=network-online.target docker.service
+
+[Service]
+WorkingDirectory=%h/tidepool
+ExecStart=%h/tidepool/target/release/tidepoold
+# Include the dir holding node (e.g. from `dirname $(mise which node)`), gh and docker.
+Environment=PATH=%h/.local/share/mise/installs/node/24/bin:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+`WorkingDirectory=` holds `tidepool.toml` and `.tidepool/`. Then:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now tidepoold
+loginctl enable-linger "$USER"   # keep it running while you're logged out
+journalctl --user -u tidepoold   # the login URL is printed here
+```
+
+### Remote access
+
+The daemon only listens on loopback and has no TLS. To reach it from another device (a phone, say), put it behind [`tailscale serve`](https://tailscale.com/kb/1312/serve):
+
+```sh
+tailscale serve --bg http://localhost:7323
+```
+
+Then open `https://<machine>.<tailnet>.ts.net/login?token=…`. Any reverse proxy works too. Set `X-Forwarded-Proto: https` so the session cookie gets `Secure`.
 
 ## License
 

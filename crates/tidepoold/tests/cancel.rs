@@ -27,7 +27,11 @@ fn post(uri: &str, body: Value) -> Request<Body> {
 }
 
 async fn create(r: &Router) -> (StatusCode, Value) {
-    let (status, text) = send(r, post("/api/tasks", json!({"repo": REPO, "message": "Fix it"}))).await;
+    let (status, text) = send(
+        r,
+        post("/api/tasks", json!({"repo": REPO, "message": "Fix it"})),
+    )
+    .await;
     (status, serde_json::from_str(&text).unwrap())
 }
 
