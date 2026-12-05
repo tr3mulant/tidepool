@@ -81,6 +81,24 @@ impl Store {
         )?)
     }
 
+    /// Sets a Task's status, `reason` and `pr_url`; returns the updated Task.
+    pub fn set_status(
+        &self,
+        id: i64,
+        status: &str,
+        reason: Option<&str>,
+        pr_url: Option<&str>,
+    ) -> Result<Task> {
+        Ok(self.conn.query_row(
+            "UPDATE tasks SET status = ?2, reason = ?3, pr_url = ?4,
+                              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ')
+             WHERE id = ?1
+             RETURNING id, repo, issue, issue_url, title, status, reason, pr_url, created_at, updated_at",
+            (id, status, reason, pr_url),
+            task_row,
+        )?)
+    }
+
     /// Every Task, oldest first.
     pub fn tasks(&self) -> Result<Vec<Task>> {
         let mut stmt = self.conn.prepare(

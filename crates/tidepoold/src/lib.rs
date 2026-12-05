@@ -16,8 +16,11 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use include_dir::{Dir, include_dir};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
+use std::process::Stdio;
 use tidepool_core::{Config, Store, Task};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Child;
 use tokio::sync::broadcast;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
@@ -127,13 +130,104 @@ async fn create_task(State(app): App, Json(req): Json<NewTask>) -> Response {
     match result {
         Ok(task) => {
             let _ = app.tasks.send(task.clone()); // Err = no subscribers
+            start_captain(app, &task);
             (StatusCode::CREATED, Json(task)).into_response()
         }
         Err(res) => res,
     }
 }
 
-/// `GET /api/tasks/stream`: `snapshot {repos, tasks}`, then `task {…}` on every change.
+impl Shared {
+    /// Stores a Task's new status and broadcasts the whole Task.
+    fn set_status(&self, id: i64, status: &str, reason: Option<&str>, pr_url: Option<&str>) {
+        let res = self
+            .store
+            .lock()
+            .unwrap()
+            .set_status(id, status, reason, pr_url);
+        match res {
+            Ok(task) => {
+                let _ = self.tasks.send(task);
+            }
+            Err(e) => eprintln!("task {id}: storing status {status}: {e:#}"),
+        }
+    }
+}
+
+/// Spawns the Captain process for a `starting` Task and supervises it in the background.
+/// A spawn failure fails the Task.
+fn start_captain(app: Arc<Shared>, task: &Task) {
+    let factory = &app.config.factory;
+    let tsx = factory.join("node_modules/.bin/tsx");
+    let mut cmd = tokio::process::Command::new(&tsx);
+    cmd.args(["--env-file=.env", "src/main.ts", &task.repo])
+        .arg(task.issue.to_string())
+        .arg("--events")
+        .current_dir(factory)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        // ponytail: stderr dropped until #38 stores it as `log` Events.
+        .stderr(Stdio::null());
+    if let Some(p) = &app.path {
+        cmd.env("PATH", p);
+    }
+    match cmd.spawn() {
+        Ok(child) => {
+            tokio::spawn(supervise(app, task.id, child));
+        }
+        Err(e) => {
+            let reason = format!("could not start the Captain ({}): {e}", tsx.display());
+            app.set_status(task.id, "failed", Some(&reason), None);
+        }
+    }
+}
+
+/// Follows the Captain's JSONL stdout: first `text`/`toolCall` → `working`,
+/// `result` → its outcome. Nothing after the `result` (including the exit code) counts.
+async fn supervise(app: Arc<Shared>, id: i64, mut child: Child) {
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let (mut working, mut done) = (false, false);
+    while let Ok(Some(line)) = lines.next_line().await {
+        if done {
+            continue; // keep draining so the Captain never blocks on a full pipe
+        }
+        let Ok(event) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        match event["type"].as_str() {
+            Some("text" | "toolCall") if !working => {
+                working = true;
+                app.set_status(id, "working", None, None);
+            }
+            Some("result") => {
+                done = true;
+                let reason = event["reason"].as_str();
+                match event["outcome"].as_str() {
+                    Some(s @ ("pr_opened" | "blocked")) => {
+                        app.set_status(id, s, reason, event["pr"].as_str())
+                    }
+                    Some("failed") => app.set_status(
+                        id,
+                        "failed",
+                        Some(reason.unwrap_or("the Captain failed without a reason")),
+                        None,
+                    ),
+                    other => app.set_status(
+                        id,
+                        "failed",
+                        Some(&format!("unknown result outcome {other:?}")),
+                        None,
+                    ),
+                }
+            }
+            _ => {}
+        }
+    }
+    let _ = child.wait().await;
+}
+
+/// `GET /api/tasks/stream`:`snapshot {repos, tasks}`, then `task {…}` on every change.
 async fn task_stream(State(app): App) -> Response {
     // Subscribe before reading, so no change falls between the snapshot and the live feed.
     let live = BroadcastStream::new(app.tasks.subscribe());
