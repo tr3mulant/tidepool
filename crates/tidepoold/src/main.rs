@@ -39,7 +39,6 @@ async fn main() -> Result<()> {
         _ = term.recv() => {}
         _ = tokio::signal::ctrl_c() => {}
     }
-    // Dropping the daemon sends SIGTERM to every Captain process group.
-    drop(daemon);
+    daemon.stop().await;
     Ok(())
 }

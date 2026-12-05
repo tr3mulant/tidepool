@@ -13,21 +13,23 @@ use serde_json::{Value, json};
 const CLAIM: &str = r#"echo '{"type":"claim","ts":"t","issue":7,"claimed":true}'"#;
 const FAILED: &str = r#"echo '{"type":"result","ts":"t","outcome":"failed","reason":"usage limit hit","resets":"3pm (UTC)","resetsAt":"2026-12-05T15:00:00Z","kept":"2 unpushed commits on agent/issue-7"}'"#;
 
-/// `gh`: issue create → issue 7, `pr list` → `prs`, `issue view` → `labels`, anything
+/// `gh`: issue create → issue 7, `pr list` → `prs`, `issue view` → `issue` (JSON), anything
 /// `auth status` (preflight) → ok, anything else → `rest` (a shell snippet; `exit 0` succeeds).
-fn gh(h: &Harness, prs: &str, labels: &str, rest: &str) {
+fn gh(h: &Harness, prs: &str, issue: &str, rest: &str) {
     h.gh_script(&format!(
         r#"case "$1 $2" in
   "issue create") echo https://github.com/acme/widgets/issues/7 ;;
   "pr list") echo '{prs}' ;;
-  "issue view") echo '{{"labels":{labels}}}' ;;
+  "issue view") echo '{issue}' ;;
   "auth status") ;;
   *) {rest} ;;
 esac"#
     ));
 }
 
-const WORKING_LABELS: &str = r#"[{"name":"agent:working"}]"#;
+/// Claimed by the factory's own account, not the developer's.
+const WORKING_LABELS: &str =
+    r#"{"labels":[{"name":"agent:working"}],"assignees":[{"login":"sandcastle-bot"}]}"#;
 
 /// The factory runs `body` for the first Task only; later Tasks exit at once (unclaimed),
 /// so [`settle`] adds no hand-back of its own.
@@ -62,7 +64,7 @@ async fn settle(r: &Router) {
 }
 
 /// Runs one Task to completion and settles; returns it as it ended and its whole log.
-async fn run(h: &Harness) -> (Value, Vec<Value>) {
+async fn one_task(h: &Harness) -> (Value, Vec<Value>) {
     let r = authed(&h.start()).await;
     let (status, task) = create(&r).await;
     assert_eq!(status, StatusCode::CREATED, "{task}");
@@ -104,7 +106,15 @@ const PR_LIST: &[&str] = &[
     "--json",
     "url,headRepositoryOwner",
 ];
-const LABELS: &[&str] = &["issue", "view", "7", "--repo", REPO, "--json", "labels"];
+const LABELS: &[&str] = &[
+    "issue",
+    "view",
+    "7",
+    "--repo",
+    REPO,
+    "--json",
+    "labels,assignees",
+];
 const RELEASE: &[&str] = &[
     "issue",
     "edit",
@@ -112,7 +122,7 @@ const RELEASE: &[&str] = &[
     "--repo",
     REPO,
     "--remove-assignee",
-    "@me",
+    "sandcastle-bot",
     "--remove-label",
     "agent:working",
     "--add-label",
@@ -134,7 +144,7 @@ async fn a_failed_claimed_task_hands_its_issue_back_with_resets_and_kept() {
     let h = Harness::new();
     gh(&h, "[]", WORKING_LABELS, "exit 0");
     captain(&h, &format!("{CLAIM}\n{FAILED}"));
-    let (task, events) = run(&h).await;
+    let (task, events) = one_task(&h).await;
 
     assert_eq!(task["status"], "failed");
     assert_eq!(
@@ -144,7 +154,7 @@ async fn a_failed_claimed_task_hands_its_issue_back_with_resets_and_kept() {
             args(LABELS),
             args(RELEASE),
             comment(
-                "Handed back: the run failed.\n\n\
+                "Handed back: the Task failed.\n\n\
                  Reason: usage limit hit\n\
                  Usage limit resets 3pm (UTC).\n\
                  Kept: 2 unpushed commits on agent/issue-7"
@@ -160,7 +170,9 @@ async fn a_failed_claimed_task_hands_its_issue_back_with_resets_and_kept() {
 #[tokio::test]
 async fn a_cancelled_claimed_task_hands_its_issue_back() {
     let h = Harness::new();
-    gh(&h, "[]", WORKING_LABELS, "exit 0");
+    // Nobody assigned: the edit names no one to unassign.
+    let issue = r#"{"labels":[{"name":"agent:working"}],"assignees":[]}"#;
+    gh(&h, "[]", issue, "exit 0");
     captain(&h, &format!("{CLAIM}\ntrap 'exit 0' TERM\nsleep 60 & wait"));
     let r = authed(&h.start()).await;
     let mut s = sse(&r, "/api/tasks/stream").await;
@@ -181,8 +193,18 @@ async fn a_cancelled_claimed_task_hands_its_issue_back() {
         [
             args(PR_LIST),
             args(LABELS),
-            args(RELEASE),
-            comment("Handed back: the run cancelled.\n\nReason: cancelled by the developer"),
+            args(&[
+                "issue",
+                "edit",
+                "7",
+                "--repo",
+                REPO,
+                "--remove-label",
+                "agent:working",
+                "--add-label",
+                "ready-for-human",
+            ]),
+            comment("Handed back: the Task was cancelled.\n\nReason: cancelled by the developer"),
         ]
     );
 }
@@ -193,7 +215,7 @@ async fn an_open_pr_leaves_the_issue_claimed_with_a_comment() {
     let pr = r#"[{"url":"https://github.com/acme/widgets/pull/9","headRepositoryOwner":{"login":"acme"}}]"#;
     gh(&h, pr, WORKING_LABELS, "exit 0");
     captain(&h, &format!("{CLAIM}\n{FAILED}"));
-    let (task, events) = run(&h).await;
+    let (task, events) = one_task(&h).await;
 
     assert_eq!(task["status"], "failed");
     assert_eq!(
@@ -201,7 +223,7 @@ async fn an_open_pr_leaves_the_issue_claimed_with_a_comment() {
         [
             args(PR_LIST),
             comment(
-                "Left claimed: PR https://github.com/acme/widgets/pull/9 is open. The run failed.\n\n\
+                "Left claimed: PR https://github.com/acme/widgets/pull/9 is open. The Task failed.\n\n\
                  Reason: usage limit hit\n\
                  Usage limit resets 3pm (UTC).\n\
                  Kept: 2 unpushed commits on agent/issue-7"
@@ -220,7 +242,7 @@ async fn an_open_pr_from_a_fork_does_not_count() {
     let pr = r#"[{"url":"https://github.com/acme/widgets/pull/9","headRepositoryOwner":{"login":"someone"}}]"#;
     gh(&h, pr, WORKING_LABELS, "exit 0");
     captain(&h, &format!("{CLAIM}\n{FAILED}"));
-    run(&h).await;
+    one_task(&h).await;
 
     assert_eq!(hand_back_calls(&h)[2], args(RELEASE));
 }
@@ -228,9 +250,14 @@ async fn an_open_pr_from_a_fork_does_not_count() {
 #[tokio::test]
 async fn an_issue_without_agent_working_is_left_untouched() {
     let h = Harness::new();
-    gh(&h, "[]", r#"[{"name":"ready-for-human"}]"#, "exit 0");
+    gh(
+        &h,
+        "[]",
+        r#"{"labels":[{"name":"ready-for-human"}],"assignees":[]}"#,
+        "exit 0",
+    );
     captain(&h, &format!("{CLAIM}\n{FAILED}"));
-    let (_, events) = run(&h).await;
+    let (_, events) = one_task(&h).await;
 
     assert_eq!(hand_back_calls(&h), [args(PR_LIST), args(LABELS)]);
     assert_eq!(
@@ -249,7 +276,7 @@ async fn an_unclaimed_task_never_touches_the_issue() {
             "echo '{{\"type\":\"claim\",\"ts\":\"t\",\"issue\":7,\"claimed\":false,\"reason\":\"assigned\"}}'\n{FAILED}"
         ),
     );
-    let (task, events) = run(&h).await;
+    let (task, events) = one_task(&h).await;
 
     assert_eq!(task["status"], "failed");
     assert_eq!(hand_back_calls(&h), Vec::<Vec<String>>::new());
@@ -264,7 +291,7 @@ async fn a_blocked_task_is_not_handed_back() {
         &h,
         &format!("{CLAIM}\necho '{{\"type\":\"result\",\"ts\":\"t\",\"outcome\":\"blocked\"}}'"),
     );
-    let (task, _) = run(&h).await;
+    let (task, _) = one_task(&h).await;
 
     assert_eq!(task["status"], "blocked");
     assert_eq!(hand_back_calls(&h), Vec::<Vec<String>>::new());
@@ -280,7 +307,7 @@ async fn a_failed_hand_back_is_logged_with_the_manual_fix_and_keeps_the_status()
         "echo 'HTTP 403: forbidden' >&2; exit 1",
     );
     captain(&h, &format!("{CLAIM}\n{FAILED}"));
-    let (task, events) = run(&h).await;
+    let (task, events) = one_task(&h).await;
 
     // Not retried: one edit, no comment.
     assert_eq!(
@@ -293,7 +320,7 @@ async fn a_failed_hand_back_is_logged_with_the_manual_fix_and_keeps_the_status()
         logs(&events),
         [
             "handing #7 back failed at unassigning and relabelling: HTTP 403: forbidden\n\
-          Fix by hand: unassign #7, remove agent:working, add ready-for-human, and comment why the run failed."
+          Fix by hand: unassign #7, remove agent:working, add ready-for-human, and comment why the Task failed."
         ]
     );
 }
@@ -331,11 +358,11 @@ async fn a_failed_comment_is_logged_with_the_manual_fix() {
         r#"[ "$1 $2" = "issue comment" ] && { echo 'HTTP 502' >&2; exit 1; }; exit 0"#,
     );
     captain(&h, &format!("{CLAIM}\n{FAILED}"));
-    let (_, events) = run(&h).await;
+    let (_, events) = one_task(&h).await;
 
     assert_eq!(
         logs(&events),
         ["handing #7 back failed at commenting: HTTP 502\n\
-          Fix by hand: comment on #7 why the run failed: usage limit hit"]
+          Fix by hand: comment on #7 why the Task failed: usage limit hit"]
     );
 }

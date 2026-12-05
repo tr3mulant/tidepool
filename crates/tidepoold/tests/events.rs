@@ -142,16 +142,21 @@ async fn a_task_without_a_ts_gets_the_daemons_time() {
 }
 
 #[tokio::test]
-async fn nothing_after_the_result_is_logged() {
+async fn after_the_result_only_stderr_is_logged() {
     let h = harness(
         r#"echo '{"type":"result","ts":"t","outcome":"blocked"}'
-           echo '{"type":"text","ts":"t","text":"late"}'"#,
+           sleep 0.2
+           echo '{"type":"text","ts":"t","text":"late"}'
+           echo 'removing container' >&2"#,
     );
     let r = authed(&h.start()).await;
     let id = finished_task(&r).await;
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // `end` waits for the process to exit, so this is the whole log.
     let log = read_log(&mut sse(&r, &format!("/api/tasks/{id}/events")).await).await;
-    assert_eq!(seqs(&log), [1]);
+    assert_eq!(
+        lines(&log),
+        [line("result", ""), line("log", "removing container")]
+    );
 }
 
 #[tokio::test]

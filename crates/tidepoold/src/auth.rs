@@ -13,6 +13,9 @@ use sha2::Sha256;
 
 const COOKIE: &str = "tidepool";
 
+/// The page's theme: the form uses the same tokens, defined in one place.
+const THEME: &str = include_str!("../../../web/src/theme.css");
+
 #[derive(Clone)]
 pub struct Auth {
     token: Arc<str>,
@@ -113,13 +116,12 @@ fn form(error: &str) -> Response {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tidepool: log in</title>
 <style>
-:root {{ --bg: #0d1117; --surface: #161b22; --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff; --error: #f85149; }}
-body {{ margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--text); font: 16px system-ui, sans-serif; }}
-form {{ display: grid; gap: 12px; padding: 24px; margin: 16px; background: var(--surface); border-radius: 8px; max-width: 420px; }}
+{THEME}
+body {{ min-height: 100vh; display: grid; place-items: center; }}
+form {{ display: grid; gap: 12px; padding: 24px; margin: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; max-width: 420px; }}
 p {{ margin: 0; color: var(--muted); }}
-.error {{ color: var(--error); }}
-input, button {{ font: inherit; padding: 8px; border-radius: 6px; border: 1px solid var(--muted); background: var(--bg); color: var(--text); }}
-button {{ background: var(--accent); color: var(--bg); border: 0; }}
+input {{ padding: 8px; border-radius: 4px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }}
+button {{ padding: 8px; color: var(--on-accent); background: var(--accent); border-color: var(--accent); }}
 </style>
 </head>
 <body>

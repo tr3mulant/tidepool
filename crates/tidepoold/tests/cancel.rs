@@ -72,11 +72,13 @@ fn results(events: &[Value]) -> Vec<&str> {
         .collect()
 }
 
+/// The file's content once it has some (a shell `echo > f` creates it empty first).
 async fn wait_for_file(path: &Path) -> String {
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
-        if let Ok(s) = std::fs::read_to_string(path) {
-            return s;
+        match std::fs::read_to_string(path) {
+            Ok(s) if !s.is_empty() => return s,
+            _ => {}
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -128,9 +130,56 @@ async fn an_ended_task_cannot_be_cancelled() {
     let (_, task) = create(&r).await;
     s.next().await;
     assert_eq!(s.next().await.data["status"], "blocked");
+    log(&r, &task["id"]).await; // ends once the Captain process has exited
 
     assert_eq!(cancel(&r, &task["id"]).await.0, StatusCode::CONFLICT);
     assert_eq!(cancel(&r, &json!(999)).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_task_with_a_result_can_be_cancelled_while_its_captain_still_runs() {
+    let h = harness();
+    // Reports its result, then lingers (cleaning up) until SIGTERM.
+    h.factory_scenario(
+        r#"trap 'exit 0' TERM
+echo '{"type":"result","ts":"t","outcome":"blocked"}'
+sleep 60 & wait"#,
+    );
+    let r = authed(&h.start_with(|o| o.cancel_grace = Duration::from_secs(60))).await;
+    let mut s = sse(&r, "/api/tasks/stream").await;
+    s.next().await;
+    let (_, task) = create(&r).await;
+    s.next().await;
+    assert_eq!(s.next().await.data["status"], "blocked");
+
+    let (status, body) = cancel(&r, &task["id"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    // The Captain's result stands; the process is gone once the log ends.
+    assert_eq!(results(&log(&r, &task["id"]).await), ["blocked"]);
+    assert_eq!(cancel(&r, &task["id"]).await.0, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn stopping_the_daemon_kills_a_captain_that_ignores_sigterm_after_the_grace_period() {
+    let h = harness();
+    let pid = h.dir.path().join("pid");
+    h.factory_scenario(&format!(
+        "trap '' TERM\necho $$ > {pid:?}\n{WORKING}\nwhile :; do sleep 0.05; done"
+    ));
+    let grace = Duration::from_millis(300);
+    let d = h.start_with(|o| o.cancel_grace = grace);
+    let r = authed(&d).await;
+    working_task(&r).await;
+    let pid = wait_for_file(&pid).await;
+
+    let started = Instant::now();
+    d.stop().await;
+    assert!(started.elapsed() >= grace, "{:?}", started.elapsed());
+    let proc = format!("/proc/{}", pid.trim());
+    assert!(
+        !Path::new(&proc).exists(),
+        "Captain {proc} outlived the stop"
+    );
 }
 
 /// A Captain that records the SIGTERM it gets in `<dir>/term`.

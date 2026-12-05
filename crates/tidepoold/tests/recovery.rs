@@ -15,7 +15,7 @@ fn gh(h: &Harness) {
         r#"case "$1 $2" in
   "issue create") echo https://github.com/acme/widgets/issues/7 ;;
   "pr list") echo '[]' ;;
-  "issue view") echo '{"labels":[{"name":"agent:working"}]}' ;;
+  "issue view") echo '{"labels":[{"name":"agent:working"}],"assignees":[{"login":"sandcastle-bot"}]}' ;;
 esac"#,
     );
 }
@@ -119,8 +119,44 @@ async fn a_claimed_task_fails_and_its_issue_is_handed_back() {
     let comment = h.gh_calls().pop().unwrap();
     assert_eq!(
         comment.last().unwrap(),
-        "Handed back: the run failed.\n\nReason: interrupted by daemon restart"
+        "Handed back: the Task failed.\n\nReason: interrupted by daemon restart"
     );
+}
+
+#[tokio::test]
+async fn a_claimed_task_that_failed_before_the_crash_is_handed_back_once() {
+    let h = Harness::new();
+    gh(&h);
+    // The Captain fails, then the daemon dies before the process exits (no hand-back yet).
+    let failed = r#"echo '{"type":"result","ts":"t","outcome":"failed","reason":"usage limit hit","resets":"3pm (UTC)"}'"#;
+    let id = interrupted_task(&h, &format!("{CLAIM}\n{failed}"), 2);
+    assert_eq!(hand_back_calls(&h), Vec::<String>::new());
+
+    let d = h.start();
+    let r = authed(&d).await;
+    let (task, log) = after_restart(&r, id).await;
+
+    assert_eq!(task["status"], "failed");
+    assert_eq!(task["reason"], "usage limit hit");
+    assert_eq!(types(&log), ["claim", "result", "log"]);
+    assert_eq!(
+        hand_back_calls(&h),
+        ["pr list", "issue view", "issue edit", "issue comment"]
+    );
+    assert_eq!(
+        h.gh_calls().pop().unwrap().last().unwrap(),
+        "Handed back: the Task failed.\n\nReason: usage limit hit\nUsage limit resets 3pm (UTC)."
+    );
+
+    // Done once: a further restart hands nothing back.
+    drop(r);
+    drop(d);
+    let r = authed(&h.start()).await;
+    assert_eq!(
+        types(&after_restart(&r, id).await.1),
+        ["claim", "result", "log"]
+    );
+    assert_eq!(hand_back_calls(&h).len(), 4);
 }
 
 #[tokio::test]

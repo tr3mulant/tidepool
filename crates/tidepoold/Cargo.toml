@@ -6,7 +6,6 @@ license.workspace = true
 
 [dependencies]
 anyhow = "1"
-libc = "0.2"
 axum = "0.8"
 hmac = "0.12"
 sha2 = "0.10"

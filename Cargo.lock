@@ -857,9 +857,11 @@ name = "tidepool-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",
+ "tokio",
  "toml",
 ]
 
@@ -873,7 +875,6 @@ dependencies = [
  "hmac",
  "http-body-util",
  "include_dir",
- "libc",
  "serde",
  "serde_json",
  "sha2",

@@ -22,7 +22,7 @@ function marker(e: LogEvent): ReactNode {
       return [`${what}: failed. Full output: ${str(e.log)}`, str(e.output), ...hints].filter(Boolean).join("\n");
     }
     case "install":
-      return e.ok ? "install ok" : "install failed, handed to the agent";
+      return e.ok ? "install ok" : "install failed, handed to the Captain";
     default: // result
       return (
         <>

@@ -9,10 +9,13 @@
   --muted: #8a8e97;
   --accent: #7fa8f0;
   --on-accent: #14161a;
-  /* Log lines: the agent's prose, its tool calls, plain output (`log`, `message`). */
+  /* Log lines: the Captain's prose, its tool calls, plain output (`log`, `message`). */
   --log-prose: #f0f1f4;
   --log-tool: #b39df5;
   --log-output: #7c818b;
+  /* Warning and error text (not status: a warning is not a blocked Task). */
+  --warning: #d29922;
+  --danger: #f85149;
   --status-starting: #8a8e97;
   --status-working: #7fa8f0;
   --status-pr_opened: #3fb950;
@@ -67,7 +70,7 @@ button:disabled {
 }
 
 .error {
-  color: var(--status-failed);
+  color: var(--danger);
   white-space: pre-wrap;
 }
 
@@ -230,8 +233,8 @@ header .counts {
 .ev-text { color: var(--log-prose); }
 .ev-toolCall { color: var(--log-tool); }
 .ev-output { color: var(--log-output); }
-.ev-output.level-warning { color: var(--status-blocked); }
-.ev-output.level-error { color: var(--status-failed); }
+.ev-output.level-warning { color: var(--warning); }
+.ev-output.level-error { color: var(--danger); }
 
 .ev-marker {
   margin-top: 6px;

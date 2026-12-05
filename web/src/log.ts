@@ -7,7 +7,7 @@ export interface LogEvent {
 }
 
 /**
- * The log's lines: a `text` Event is a chunk of the agent's prose, not a whole line, so a run of
+ * The log's lines: a `text` Event is a chunk of the Captain's prose, not a whole line, so a run of
  * consecutive `text` Events is joined into one line carrying the first chunk's seq and ts.
  */
 export function lines(events: LogEvent[]): LogEvent[] {
