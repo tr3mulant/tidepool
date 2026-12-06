@@ -39,8 +39,14 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (task_id, seq)
     );
 ",
-    // A claimed Task that failed or was cancelled still owes its issue a hand-back.
+    // A claimed Task that failed or was canceled still owes its issue a hand-back.
     "ALTER TABLE tasks ADD COLUMN hand_back_pending INTEGER NOT NULL DEFAULT 0;",
+    // `cancelled` → `canceled` (American English). Old `reason` text stays as history.
+    "
+    UPDATE tasks SET status = 'canceled' WHERE status = 'cancelled';
+    UPDATE events SET payload = json_set(payload, '$.outcome', 'canceled')
+        WHERE type = 'result' AND json_extract(payload, '$.outcome') = 'cancelled';
+",
 ];
 
 /// The columns [`task_row`] reads, in its order.
@@ -85,7 +91,7 @@ impl Store {
     }
 
     /// Sets a Task's status, `reason` and `pr_url`; returns the updated Task.
-    /// A claimed Task that turns `failed` or `cancelled` now owes a hand-back.
+    /// A claimed Task that turns `failed` or `canceled` now owes a hand-back.
     ///
     /// # Errors
     /// The store fails.

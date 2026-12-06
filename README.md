@@ -21,7 +21,7 @@ On start, `tidepoold` checks all of this: the factory dir, `<factory>/node_modul
 tidepool keeps no credentials of its own: the daemon runs `gh` as you. A plain `gh auth login` grants `repo` scope over every repository you can reach, which is far more than the daemon uses. It only ever:
 
 - creates issues in your Target Repos (`gh issue create`);
-- on a failed or cancelled Task, reads an issue's labels and assignees, lists open PRs from `agent/issue-<n>`, then unassigns, relabels and comments (`gh issue view|edit|comment`, `gh pr list`).
+- on a failed or canceled Task, reads an issue's labels and assignees, lists open PRs from `agent/issue-<n>`, then unassigns, relabels and comments (`gh issue view|edit|comment`, `gh pr list`).
 
 So give it a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) instead:
 

@@ -48,7 +48,7 @@ pub struct Tidepool {
 struct Captain {
     /// = the tsx pid (`process_group(0)`).
     pgid: i32,
-    cancelled: bool,
+    canceled: bool,
 }
 
 /// Why `POST /api/tasks` made no Task.
@@ -270,7 +270,7 @@ impl Tidepool {
     }
 
     /// SIGTERM to the Task's Captain process group, SIGKILL after the grace period.
-    /// The Task turns `cancelled` once the process has exited, unless its Captain
+    /// The Task turns `canceled` once the process has exited, unless its Captain
     /// already sent a `result`.
     ///
     /// # Errors
@@ -286,10 +286,10 @@ impl Tidepool {
             let Some(c) = captains.get_mut(&id) else {
                 return Ok(Cancel::Ended);
             };
-            if c.cancelled {
+            if c.canceled {
                 return Ok(Cancel::Accepted);
             }
-            c.cancelled = true;
+            c.canceled = true;
             c.pgid
         };
         signal_group(pgid, Signal::SIGTERM);
@@ -453,7 +453,7 @@ impl Tidepool {
         match cmd.spawn() {
             Ok(child) => {
                 let pgid = child.id().expect("not yet waited") as i32;
-                let captain = Captain { pgid, cancelled: false };
+                let captain = Captain { pgid, canceled: false };
                 self.captains.lock().unwrap().insert(task.id, captain);
                 tokio::spawn(self.clone().supervise(task.clone(), child));
             }
@@ -532,8 +532,8 @@ impl Tidepool {
         }
         if has_result {
             // The Captain's own result stands, even if it arrived during a cancel's grace.
-        } else if captain.is_some_and(|c| c.cancelled) {
-            self.end(id, Status::Cancelled, "cancelled by the developer");
+        } else if captain.is_some_and(|c| c.canceled) {
+            self.end(id, Status::Canceled, "canceled by the developer");
         } else {
             let how = match exit {
                 Ok(s) => match (s.code(), s.signal()) {

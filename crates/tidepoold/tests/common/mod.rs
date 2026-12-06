@@ -116,7 +116,7 @@ impl Harness {
         write_script(&self.factory.join("node_modules/.bin/tsx"), sh);
     }
 
-    /// Replace the fake `gh`'s behaviour. The argv is always logged first;
+    /// Replace the fake `gh`'s behavior. The argv is always logged first;
     /// `sh` then decides output and exit code, e.g.
     /// `r#"[ "$1 $2" = "issue create" ] && echo https://github.com/acme/widgets/issues/7"#`.
     pub fn gh_script(&self, sh: &str) {

@@ -1,4 +1,4 @@
-//! Hand-back: a claimed Task that fails or is cancelled gives its issue back to the developer.
+//! Hand-back: a claimed Task that fails or is canceled gives its issue back to the developer.
 
 mod common;
 
@@ -157,7 +157,7 @@ async fn a_failed_claimed_task_hands_its_issue_back_with_resets_and_kept() {
 }
 
 #[tokio::test]
-async fn a_cancelled_claimed_task_hands_its_issue_back() {
+async fn a_canceled_claimed_task_hands_its_issue_back() {
     let h = Harness::new();
     // Nobody assigned: the edit names no one to unassign.
     let issue = r#"{"labels":[{"name":"agent:working"}],"assignees":[]}"#;
@@ -168,7 +168,7 @@ async fn a_cancelled_claimed_task_hands_its_issue_back() {
     s.next().await;
     let (_, task) = create(&r).await;
     s.next().await;
-    // The claim is in the log before cancelling.
+    // The claim is in the log before canceling.
     let mut e = sse(&r, &format!("/api/tasks/{}/events", task["id"])).await;
     assert_eq!(e.next().await.data["type"], "claim");
     let cancel = Request::post(format!("/api/tasks/{}/cancel", task["id"]))
@@ -193,7 +193,7 @@ async fn a_cancelled_claimed_task_hands_its_issue_back() {
                 "--add-label",
                 "ready-for-human",
             ]),
-            comment("Handed back: the Task was cancelled.\n\nReason: cancelled by the developer"),
+            comment("Handed back: the Task was canceled.\n\nReason: canceled by the developer"),
         ]
     );
 }
@@ -297,7 +297,7 @@ async fn a_failed_hand_back_is_logged_with_the_manual_fix_and_keeps_the_status()
     assert_eq!(
         logs(&events),
         [
-            "handing #7 back failed at unassigning and relabelling: HTTP 403: forbidden\n\
+            "handing #7 back failed at unassigning and relabeling: HTTP 403: forbidden\n\
           Fix by hand: unassign #7, remove agent:working, add ready-for-human, and comment why the Task failed."
         ]
     );

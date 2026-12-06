@@ -94,9 +94,9 @@ async fn cancel_stops_a_captain_that_exits_on_sigterm() {
 
     let done = s.next().await.data;
     assert_eq!(done["id"], task["id"]);
-    assert_eq!(done["status"], "cancelled");
+    assert_eq!(done["status"], "canceled");
     let events = log(&r, &task["id"]).await;
-    assert_eq!(results(&events), ["cancelled"]);
+    assert_eq!(results(&events), ["canceled"]);
 }
 
 #[tokio::test]
@@ -111,13 +111,13 @@ async fn cancel_kills_a_captain_that_ignores_sigterm_after_the_grace_period() {
     assert_eq!(create(&r).await.0, StatusCode::CONFLICT);
 
     let done = s.next().await.data;
-    assert_eq!(done["status"], "cancelled");
+    assert_eq!(done["status"], "canceled");
     let events = log(&r, &task["id"]).await;
-    assert_eq!(results(&events), ["cancelled"]);
+    assert_eq!(results(&events), ["canceled"]);
 }
 
 #[tokio::test]
-async fn an_ended_task_cannot_be_cancelled() {
+async fn an_ended_task_cannot_be_canceled() {
     let h = harness();
     h.factory_scenario(r#"echo '{"type":"result","ts":"t","outcome":"blocked"}'"#);
     let r = authed(&h.start()).await;
@@ -133,7 +133,7 @@ async fn an_ended_task_cannot_be_cancelled() {
 }
 
 #[tokio::test]
-async fn a_task_with_a_result_can_be_cancelled_while_its_captain_still_runs() {
+async fn a_task_with_a_result_can_be_canceled_while_its_captain_still_runs() {
     let h = harness();
     // Reports its result, then lingers (cleaning up) until SIGTERM.
     h.factory_scenario(

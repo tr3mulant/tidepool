@@ -233,7 +233,7 @@ async fn unparseable_stdout_is_logged_and_unknown_types_and_fields_are_kept() {
     let h = harness(
         r#"echo 'npm warn deprecated'
            echo '{"no":"type"}'
-           echo '{"type":"weather","ts":"t","sky":"grey"}'
+           echo '{"type":"weather","ts":"t","sky":"gray"}'
            echo '{"type":"result","ts":"t","v":9,"outcome":"blocked","mood":"meh"}'"#,
     );
     let r = authed(&h.start()).await;
@@ -247,7 +247,7 @@ async fn unparseable_stdout_is_logged_and_unknown_types_and_fields_are_kept() {
     assert_eq!(
         log[2..],
         [
-            json!({"seq": 3, "ts": "t", "type": "weather", "sky": "grey"}),
+            json!({"seq": 3, "ts": "t", "type": "weather", "sky": "gray"}),
             json!({"seq": 4, "ts": "t", "type": "result", "v": 9, "outcome": "blocked", "mood": "meh"}),
         ]
     );
