@@ -50,11 +50,7 @@ impl Harness {
         fs::write(h.factory.join(".env"), "").unwrap();
         fs::create_dir_all(&h.bin).unwrap();
         fs::create_dir_all(&h.gh_calls).unwrap();
-        fs::write(
-            &h.config,
-            format!("factory = {:?}\nrepos = [{REPO:?}]\n", h.factory),
-        )
-        .unwrap();
+        fs::write(&h.config, format!("factory = {:?}\nrepos = [{REPO:?}]\n", h.factory)).unwrap();
         h.factory_scenario("exit 0");
         h.gh_script("exit 0");
         h.fake_bin("node", "exit 0");
@@ -95,10 +91,7 @@ impl Harness {
             adjust(&mut opts);
             match Daemon::start(opts) {
                 Ok(d) => return d,
-                Err(e)
-                    if e.to_string().contains("another tidepoold")
-                        && std::time::Instant::now() < deadline =>
-                {
+                Err(e) if e.to_string().contains("another tidepoold") && std::time::Instant::now() < deadline => {
                     std::thread::sleep(std::time::Duration::from_millis(10))
                 }
                 Err(e) => panic!("{e:#}"),
@@ -230,15 +223,14 @@ pub async fn login(router: &Router, token: &str) -> String {
 /// `let r = authed(&h.start()).await; send(&r, req).await`.
 pub async fn authed(d: &Daemon) -> Router {
     let cookie = HeaderValue::from_str(&login(&d.router(), &d.token).await).unwrap();
-    d.router().layer(axum::middleware::map_request(
-        move |mut req: Request<Body>| {
+    d.router()
+        .layer(axum::middleware::map_request(move |mut req: Request<Body>| {
             let cookie = cookie.clone();
             async move {
                 req.headers_mut().insert(header::COOKIE, cookie);
                 req
             }
-        },
-    ))
+        }))
 }
 
 /// An open SSE response, read one frame at a time.

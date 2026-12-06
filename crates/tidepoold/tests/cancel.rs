@@ -19,7 +19,7 @@ fn harness() -> Harness {
 /// A Captain that says it is working, then idles for a minute.
 const WORKING: &str = r#"echo '{"type":"text","ts":"t","text":"On it"}'"#;
 
-fn post(uri: &str, body: Value) -> Request<Body> {
+fn post(uri: &str, body: &Value) -> Request<Body> {
     Request::post(uri)
         .header("content-type", "application/json")
         .body(Body::from(body.to_string()))
@@ -27,16 +27,12 @@ fn post(uri: &str, body: Value) -> Request<Body> {
 }
 
 async fn create(r: &Router) -> (StatusCode, Value) {
-    let (status, text) = send(
-        r,
-        post("/api/tasks", json!({"repo": REPO, "message": "Fix it"})),
-    )
-    .await;
+    let (status, text) = send(r, post("/api/tasks", &json!({"repo": REPO, "message": "Fix it"}))).await;
     (status, serde_json::from_str(&text).unwrap())
 }
 
 async fn cancel(r: &Router, id: &Value) -> (StatusCode, String) {
-    send(r, post(&format!("/api/tasks/{id}/cancel"), json!({}))).await
+    send(r, post(&format!("/api/tasks/{id}/cancel"), &json!({}))).await
 }
 
 /// Opens the Task stream, sends a message and waits until the Captain is `working`.
@@ -176,10 +172,7 @@ async fn stopping_the_daemon_kills_a_captain_that_ignores_sigterm_after_the_grac
     d.stop().await;
     assert!(started.elapsed() >= grace, "{:?}", started.elapsed());
     let proc = format!("/proc/{}", pid.trim());
-    assert!(
-        !Path::new(&proc).exists(),
-        "Captain {proc} outlived the stop"
-    );
+    assert!(!Path::new(&proc).exists(), "Captain {proc} outlived the stop");
 }
 
 /// A Captain that records the SIGTERM it gets in `<dir>/term`.

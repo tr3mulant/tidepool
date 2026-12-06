@@ -4,7 +4,6 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use anyhow::{Context, Result};
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +14,25 @@ mod tidepool;
 pub use gh::{Ending, Gh, Issue};
 pub use store::Store;
 pub use tidepool::{Cancel, CreateError, LogItem, Tidepool};
+
+/// What can go wrong in `tidepool-core`. Each message carries its cause's text.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("reading config {}: {err}", path.display())]
+    ReadConfig { path: PathBuf, err: std::io::Error },
+    #[error("parsing config {}: {err}", path.display())]
+    ParseConfig { path: PathBuf, err: toml::de::Error },
+    #[error("opening {}: {err}", path.display())]
+    OpenStore { path: PathBuf, err: rusqlite::Error },
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error("event type {0} is not a string")]
+    EventType(String),
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// `tidepool.toml`. Read once at startup.
 #[derive(Debug, Clone, Deserialize)]
@@ -27,10 +45,12 @@ pub struct Config {
 }
 
 impl Config {
+    /// # Errors
+    /// The file can't be read or isn't a valid config.
     pub fn load(path: &Path) -> Result<Config> {
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("reading config {}", path.display()))?;
-        toml::from_str(&text).with_context(|| format!("parsing config {}", path.display()))
+        let path_buf = || path.to_path_buf();
+        let text = std::fs::read_to_string(path).map_err(|err| Error::ReadConfig { path: path_buf(), err })?;
+        toml::from_str(&text).map_err(|err| Error::ParseConfig { path: path_buf(), err })
     }
 }
 
@@ -93,9 +113,7 @@ impl ToSql for Status {
 
 impl FromSql for Status {
     fn column_result(v: ValueRef<'_>) -> FromSqlResult<Status> {
-        v.as_str()?
-            .parse()
-            .map_err(|e: String| FromSqlError::Other(e.into()))
+        v.as_str()?.parse().map_err(|e: String| FromSqlError::Other(e.into()))
     }
 }
 

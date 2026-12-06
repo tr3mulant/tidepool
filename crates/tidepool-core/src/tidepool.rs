@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::Result;
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
@@ -18,9 +19,10 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 
 use crate::gh::Gh;
-use crate::{Config, Status, Store, Task, issue_title};
+use crate::{Config, Error, Result, Status, Store, Task, issue_title};
 
 /// Everything the daemon serves: the store, the running Captains and the live feeds.
+#[derive(Debug)]
 pub struct Tidepool {
     config: Config,
     store: Mutex<Store>,
@@ -42,6 +44,7 @@ pub struct Tidepool {
     stopping: AtomicBool,
 }
 
+#[derive(Debug)]
 struct Captain {
     /// = the tsx pid (`process_group(0)`).
     pgid: i32,
@@ -49,6 +52,7 @@ struct Captain {
 }
 
 /// Why `POST /api/tasks` made no Task.
+#[derive(Debug)]
 pub enum CreateError {
     NotARepo(String),
     EmptyMessage,
@@ -59,7 +63,7 @@ pub enum CreateError {
     },
     /// gh's stderr.
     Gh(String),
-    Store(anyhow::Error),
+    Store(Error),
 }
 
 impl fmt::Display for CreateError {
@@ -67,19 +71,17 @@ impl fmt::Display for CreateError {
         match self {
             CreateError::NotARepo(r) => write!(f, "{r} is not a Target Repo in the config"),
             CreateError::EmptyMessage => write!(f, "message is empty"),
-            CreateError::Busy {
-                repo,
-                task: Some(id),
-            } => write!(f, "{repo} is busy: Task {id}"),
+            CreateError::Busy { repo, task: Some(id) } => write!(f, "{repo} is busy: Task {id}"),
             CreateError::Busy { repo, task: None } => {
                 write!(f, "{repo} is busy: a Task is being created")
             }
             CreateError::Gh(e) => f.write_str(e),
-            CreateError::Store(e) => write!(f, "{e:#}"),
+            CreateError::Store(e) => write!(f, "{e}"),
         }
     }
 }
 
+#[derive(Debug)]
 pub enum Cancel {
     /// SIGTERM sent (or already sent).
     Accepted,
@@ -89,6 +91,7 @@ pub enum Cancel {
 }
 
 /// What a Task's log stream carries; the channel closes without `End` if a reader lagged.
+#[derive(Debug)]
 pub enum LogItem {
     /// An Event as the page sees it.
     Event(Value),
@@ -98,12 +101,12 @@ pub enum LogItem {
 
 impl Tidepool {
     /// Opens the daemon's state and runs startup recovery.
-    pub fn open(
-        config: Config,
-        store: Store,
-        path: Option<OsString>,
-        grace: Duration,
-    ) -> Result<Arc<Tidepool>> {
+    ///
+    /// # Errors
+    /// Recovery can't read the store.
+    /// # Panics
+    /// If a lock is poisoned (a thread panicked holding it).
+    pub fn open(config: Config, store: Store, path: Option<OsString>, grace: Duration) -> Result<Arc<Tidepool>> {
         let tidepool = Tidepool {
             config,
             store: Mutex::new(store),
@@ -140,11 +143,13 @@ impl Tidepool {
 
     /// The message becomes a `ready-for-agent` issue and a `starting` Task whose Captain
     /// is started. The repo stays reserved until that Captain exits.
-    pub async fn create_task(
-        self: &Arc<Self>,
-        repo: String,
-        message: String,
-    ) -> Result<Task, CreateError> {
+    ///
+    /// # Errors
+    /// See [`CreateError`].
+    ///
+    /// # Panics
+    /// If creating the Task panicked, or a lock is poisoned.
+    pub async fn create_task(self: &Arc<Self>, repo: String, message: String) -> Result<Task, CreateError> {
         if !self.config.repos.contains(&repo) {
             return Err(CreateError::NotARepo(repo));
         }
@@ -194,6 +199,11 @@ impl Tidepool {
     }
 
     /// Every Task (oldest first) and a feed of every later change, with nothing between.
+    ///
+    /// # Errors
+    /// The store fails.
+    /// # Panics
+    /// If a lock is poisoned (a thread panicked holding it).
     pub fn watch_tasks(&self) -> Result<(Vec<Task>, broadcast::Receiver<Task>)> {
         // Subscribe before reading, so no change falls between the snapshot and the feed.
         let live = self.tasks.subscribe();
@@ -204,6 +214,11 @@ impl Tidepool {
     /// A Task's log after `seq` `after`: stored Events, then live ones, then
     /// [`LogItem::End`] once the Task has ended (post-exit work included).
     /// `None` = no such Task. Call inside a tokio runtime.
+    ///
+    /// # Errors
+    /// The store fails.
+    /// # Panics
+    /// If a lock is poisoned (a thread panicked holding it).
     pub fn follow(&self, id: i64, after: i64) -> Result<Option<mpsc::Receiver<LogItem>>> {
         // Subscribe before reading, so no Event falls between the replay and the live feed.
         let mut live = self.events.subscribe();
@@ -222,9 +237,7 @@ impl Tidepool {
             // The whole log is read so a resume after the `result` still knows the Task ended.
             // No `result` yet ⇒ the Task's `finish` is still to come.
             let mut ended = !running && stored.iter().any(|e| e["type"] == "result");
-            let mut pending = stored
-                .into_iter()
-                .filter(|e| e["seq"].as_i64() > Some(after));
+            let mut pending = stored.into_iter().filter(|e| e["seq"].as_i64() > Some(after));
             loop {
                 let event = match pending.next() {
                     Some(e) => e,
@@ -239,9 +252,7 @@ impl Tidepool {
                                 ended = true;
                                 continue;
                             }
-                            Ok((task, Some(e))) if task == id && e["seq"].as_i64() > Some(last) => {
-                                e
-                            }
+                            Ok((task, Some(e))) if task == id && e["seq"].as_i64() > Some(last) => e,
                             Ok(_) => continue,
                             // Lagged: close without End; the reader resumes from its last seq.
                             Err(_) => return,
@@ -261,6 +272,11 @@ impl Tidepool {
     /// SIGTERM to the Task's Captain process group, SIGKILL after the grace period.
     /// The Task turns `cancelled` once the process has exited, unless its Captain
     /// already sent a `result`.
+    ///
+    /// # Errors
+    /// The store fails.
+    /// # Panics
+    /// If a lock is poisoned (a thread panicked holding it).
     pub fn cancel(self: &Arc<Self>, id: i64) -> Result<Cancel> {
         if self.store.lock().unwrap().task(id)?.is_none() {
             return Ok(Cancel::NotFound);
@@ -276,12 +292,12 @@ impl Tidepool {
             c.cancelled = true;
             c.pgid
         };
-        signal_group(pgid, libc::SIGTERM);
+        signal_group(pgid, Signal::SIGTERM);
         let me = self.clone();
         tokio::spawn(async move {
             tokio::time::sleep(me.grace).await;
             if me.captains.lock().unwrap().contains_key(&id) {
-                signal_group(pgid, libc::SIGKILL);
+                signal_group(pgid, Signal::SIGKILL);
             }
         });
         Ok(Cancel::Accepted)
@@ -291,9 +307,9 @@ impl Tidepool {
     /// grace period. Their Tasks are left for the next start's recovery.
     pub async fn stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
-        self.signal_all(libc::SIGTERM);
+        self.signal_all(Signal::SIGTERM);
         if !self.wait_for_captains(self.grace).await {
-            self.signal_all(libc::SIGKILL);
+            self.signal_all(Signal::SIGKILL);
             // Long enough to reap them: SIGKILL can't be ignored.
             self.wait_for_captains(Duration::from_secs(1)).await;
         }
@@ -301,10 +317,10 @@ impl Tidepool {
 
     /// SIGTERM to every Captain without waiting (the daemon is going away).
     pub fn terminate_all(&self) {
-        self.signal_all(libc::SIGTERM);
+        self.signal_all(Signal::SIGTERM);
     }
 
-    fn signal_all(&self, sig: i32) {
+    fn signal_all(&self, sig: Signal) {
         for c in self.captains.lock().unwrap().values() {
             signal_group(c.pgid, sig);
         }
@@ -363,11 +379,7 @@ impl Tidepool {
 
     /// Stores a Task's new status and broadcasts the whole Task.
     fn set_status(&self, id: i64, status: Status, reason: Option<&str>, pr_url: Option<&str>) {
-        let res = self
-            .store
-            .lock()
-            .unwrap()
-            .set_status(id, status, reason, pr_url);
+        let res = self.store.lock().unwrap().set_status(id, status, reason, pr_url);
         match res {
             Ok(task) => {
                 let _ = self.tasks.send(task);
@@ -387,9 +399,7 @@ impl Tidepool {
         let reason = result["reason"].as_str();
         let outcome = result["outcome"].as_str();
         match outcome.map(str::parse) {
-            Some(Ok(s @ (Status::PrOpened | Status::Blocked))) => {
-                self.set_status(id, s, reason, result["pr"].as_str())
-            }
+            Some(Ok(s @ (Status::PrOpened | Status::Blocked))) => self.set_status(id, s, reason, result["pr"].as_str()),
             Some(Ok(Status::Failed)) => {
                 let reason = reason.unwrap_or("the Captain failed without a reason");
                 self.set_status(id, Status::Failed, Some(reason), None)
@@ -433,23 +443,17 @@ impl Tidepool {
         if let Some(p) = &self.gh.path {
             cmd.env("PATH", p);
         }
-        // SAFETY: prctl is async-signal-safe. PDEATHSIG fires when the spawning *thread*
-        // exits: this runs on a runtime worker, never on a short-lived `spawn_blocking` thread.
+        // SAFETY: the closure runs in the forked child before exec; prctl is async-signal-safe
+        // and allocates nothing. PDEATHSIG fires when the spawning *thread* exits: this runs on
+        // a runtime worker, never on a short-lived `spawn_blocking` thread.
+        #[allow(unsafe_code)] // `pre_exec` has no safe alternative; the workspace's one unsafe block
         unsafe {
-            cmd.pre_exec(|| {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
+            cmd.pre_exec(|| Ok(nix::sys::prctl::set_pdeathsig(Signal::SIGTERM)?));
         }
         match cmd.spawn() {
             Ok(child) => {
                 let pgid = child.id().expect("not yet waited") as i32;
-                let captain = Captain {
-                    pgid,
-                    cancelled: false,
-                };
+                let captain = Captain { pgid, cancelled: false };
                 self.captains.lock().unwrap().insert(task.id, captain);
                 tokio::spawn(self.clone().supervise(task.clone(), child));
             }
@@ -494,11 +498,7 @@ impl Tidepool {
             let line = String::from_utf8_lossy(&line);
             // An Event is a stdout JSON object with a string `type`; anything else is a `log` line.
             let parsed = match serde_json::from_str::<Value>(&line) {
-                Ok(Value::Object(e))
-                    if from_stdout && e.get("type").is_some_and(Value::is_string) =>
-                {
-                    e
-                }
+                Ok(Value::Object(e)) if from_stdout && e.get("type").is_some_and(Value::is_string) => e,
                 _ => {
                     self.log_text(id, &line);
                     continue;
@@ -556,9 +556,8 @@ impl Tidepool {
 
 /// Signals a Captain's whole process group: tsx and the node child it runs.
 /// Never the tsx pid alone: a killed tsx leaves its child running.
-fn signal_group(pgid: i32, sig: i32) {
-    // SAFETY: kill(2) has no memory-safety preconditions.
-    unsafe { libc::kill(-pgid, sig) };
+fn signal_group(pgid: i32, sig: Signal) {
+    let _ = killpg(Pid::from_raw(pgid), sig); // ESRCH = the group is already gone
 }
 
 fn event(v: Value) -> Map<String, Value> {

@@ -34,10 +34,7 @@ async fn post(r: &Router, repo: &str) -> (StatusCode, Value) {
 }
 
 fn issue_creates(h: &Harness) -> usize {
-    h.gh_calls()
-        .iter()
-        .filter(|a| a[..2] == ["issue", "create"])
-        .count()
+    h.gh_calls().iter().filter(|a| a[..2] == ["issue", "create"]).count()
 }
 
 #[tokio::test]
@@ -49,11 +46,7 @@ async fn concurrent_creates_on_one_repo_make_one_task() {
     let (a, b) = tokio::join!(post(&r, REPO), post(&r, REPO));
     let mut statuses = [a.0, b.0];
     statuses.sort();
-    assert_eq!(
-        statuses,
-        [StatusCode::CREATED, StatusCode::CONFLICT],
-        "{a:?} {b:?}"
-    );
+    assert_eq!(statuses, [StatusCode::CREATED, StatusCode::CONFLICT], "{a:?} {b:?}");
     assert_eq!(issue_creates(&h), 1);
 }
 
@@ -68,10 +61,7 @@ async fn busy_repo_is_refused_with_the_running_tasks_id_and_no_gh_call() {
     let (status, body) = post(&r, REPO).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["task"], task["id"]);
-    assert_eq!(
-        body["error"],
-        format!("{REPO} is busy: Task {}", task["id"])
-    );
+    assert_eq!(body["error"], format!("{REPO} is busy: Task {}", task["id"]));
     assert_eq!(issue_creates(&h), 1);
 }
 

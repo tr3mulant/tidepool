@@ -28,8 +28,7 @@ esac"#
 }
 
 /// Claimed by the factory's own account, not the developer's.
-const WORKING_LABELS: &str =
-    r#"{"labels":[{"name":"agent:working"}],"assignees":[{"login":"sandcastle-bot"}]}"#;
+const WORKING_LABELS: &str = r#"{"labels":[{"name":"agent:working"}],"assignees":[{"login":"sandcastle-bot"}]}"#;
 
 /// The factory runs `body` for the first Task only; later Tasks exit at once (unclaimed),
 /// so [`settle`] adds no hand-back of its own.
@@ -40,9 +39,7 @@ fn captain(h: &Harness, body: &str) {
 async fn create(r: &Router) -> (StatusCode, Value) {
     let req = Request::post("/api/tasks")
         .header("content-type", "application/json")
-        .body(Body::from(
-            json!({"repo": REPO, "message": "Fix it"}).to_string(),
-        ))
+        .body(Body::from(json!({"repo": REPO, "message": "Fix it"}).to_string()))
         .unwrap();
     let (status, text) = send(r, req).await;
     (status, serde_json::from_str(&text).unwrap())
@@ -106,15 +103,7 @@ const PR_LIST: &[&str] = &[
     "--json",
     "url,headRepositoryOwner",
 ];
-const LABELS: &[&str] = &[
-    "issue",
-    "view",
-    "7",
-    "--repo",
-    REPO,
-    "--json",
-    "labels,assignees",
-];
+const LABELS: &[&str] = &["issue", "view", "7", "--repo", REPO, "--json", "labels,assignees"];
 const RELEASE: &[&str] = &[
     "issue",
     "edit",
@@ -260,10 +249,7 @@ async fn an_issue_without_agent_working_is_left_untouched() {
     let (_, events) = one_task(&h).await;
 
     assert_eq!(hand_back_calls(&h), [args(PR_LIST), args(LABELS)]);
-    assert_eq!(
-        logs(&events),
-        ["left #7 untouched: it no longer has agent:working"]
-    );
+    assert_eq!(logs(&events), ["left #7 untouched: it no longer has agent:working"]);
 }
 
 #[tokio::test]
@@ -300,20 +286,12 @@ async fn a_blocked_task_is_not_handed_back() {
 #[tokio::test]
 async fn a_failed_hand_back_is_logged_with_the_manual_fix_and_keeps_the_status() {
     let h = Harness::new();
-    gh(
-        &h,
-        "[]",
-        WORKING_LABELS,
-        "echo 'HTTP 403: forbidden' >&2; exit 1",
-    );
+    gh(&h, "[]", WORKING_LABELS, "echo 'HTTP 403: forbidden' >&2; exit 1");
     captain(&h, &format!("{CLAIM}\n{FAILED}"));
     let (task, events) = one_task(&h).await;
 
     // Not retried: one edit, no comment.
-    assert_eq!(
-        hand_back_calls(&h),
-        [args(PR_LIST), args(LABELS), args(RELEASE)]
-    );
+    assert_eq!(hand_back_calls(&h), [args(PR_LIST), args(LABELS), args(RELEASE)]);
     assert_eq!(task["status"], "failed");
     assert_eq!(task["reason"], "usage limit hit");
     assert_eq!(

@@ -32,6 +32,7 @@ pub const DEFAULT_PORT: u16 = 7323;
 
 static WEB: Dir = include_dir!("$TIDEPOOL_WEB_DIST");
 
+#[derive(Debug)]
 pub struct Options {
     pub config: PathBuf,
     pub data: PathBuf,
@@ -49,8 +50,18 @@ pub struct Daemon {
     _lock: File,
 }
 
+/// Leaves the token out: Debug output ends up in logs.
+impl std::fmt::Debug for Daemon {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_struct("Daemon").finish_non_exhaustive()
+    }
+}
+
 impl Daemon {
     /// Startup sequence: config, data dir, lock, preflight, store, recovery, token.
+    ///
+    /// # Errors
+    /// Any startup step fails; the message says which.
     pub fn start(opts: Options) -> Result<Daemon> {
         let config = Config::load(&opts.config)?;
         DirBuilder::new()
@@ -61,10 +72,7 @@ impl Daemon {
         let lock = File::create(opts.data.join("lock"))?;
         match lock.try_lock() {
             Ok(()) => {}
-            Err(TryLockError::WouldBlock) => bail!(
-                "another tidepoold is using data dir {}",
-                opts.data.display()
-            ),
+            Err(TryLockError::WouldBlock) => bail!("another tidepoold is using data dir {}", opts.data.display()),
             Err(TryLockError::Error(e)) => return Err(e).context("locking data dir"),
         }
         preflight(&config.factory, opts.path.as_deref())?;
@@ -87,10 +95,7 @@ impl Daemon {
             .route("/api/tasks/{id}/cancel", post(cancel_task))
             .fallback(page)
             .with_state(self.tidepool.clone())
-            .layer(from_fn_with_state(
-                auth::Auth::new(&self.token),
-                auth::require,
-            ))
+            .layer(from_fn_with_state(auth::Auth::new(&self.token), auth::require))
     }
 
     /// Graceful stop: SIGTERM to every Captain, SIGKILL to any still running after the
@@ -146,26 +151,18 @@ fn preflight(factory: &Path, path: Option<&std::ffi::OsStr>) -> Result<()> {
 
 /// Reads the setup token, creating a random one (0600) on first start.
 fn load_token(path: &Path) -> Result<String> {
-    match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-    {
+    match OpenOptions::new().write(true).create_new(true).mode(0o600).open(path) {
         Ok(mut f) => {
             let mut bytes = [0u8; 32];
             File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-            let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            let token = auth::hex(&bytes);
             f.write_all(token.as_bytes())?;
             Ok(token)
         }
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
             let token = std::fs::read_to_string(path)?.trim().to_string();
             if token.is_empty() {
-                bail!(
-                    "{} is empty; delete it and restart to make a new one",
-                    path.display()
-                );
+                bail!("{} is empty; delete it and restart to make a new one", path.display());
             }
             Ok(token)
         }
@@ -175,8 +172,8 @@ fn load_token(path: &Path) -> Result<String> {
 
 type App = State<Arc<Tidepool>>;
 
-fn error(status: StatusCode, msg: impl ToString) -> Response {
-    (status, Json(json!({ "error": msg.to_string() }))).into_response()
+fn error(status: StatusCode, msg: &str) -> Response {
+    (status, Json(json!({ "error": msg }))).into_response()
 }
 
 #[derive(Deserialize)]
@@ -199,7 +196,7 @@ async fn create_task(State(app): App, Json(req): Json<NewTask>) -> Response {
                 CreateError::Gh(_) => StatusCode::BAD_GATEWAY,
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
             };
-            error(status, e)
+            error(status, &e.to_string())
         }
     }
 }
@@ -208,9 +205,9 @@ async fn create_task(State(app): App, Json(req): Json<NewTask>) -> Response {
 async fn cancel_task(State(app): App, extract::Path(id): extract::Path<i64>) -> Response {
     match app.cancel(id) {
         Ok(Cancel::Accepted) => StatusCode::ACCEPTED.into_response(),
-        Ok(Cancel::NotFound) => error(StatusCode::NOT_FOUND, format!("no Task {id}")),
-        Ok(Cancel::Ended) => error(StatusCode::CONFLICT, format!("Task {id} has ended")),
-        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Ok(Cancel::NotFound) => error(StatusCode::NOT_FOUND, &format!("no Task {id}")),
+        Ok(Cancel::Ended) => error(StatusCode::CONFLICT, &format!("Task {id} has ended")),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
     }
 }
 
@@ -218,7 +215,7 @@ async fn cancel_task(State(app): App, extract::Path(id): extract::Path<i64>) -> 
 async fn task_stream(State(app): App) -> Response {
     let (tasks, live) = match app.watch_tasks() {
         Ok(w) => w,
-        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
     };
     let snapshot = Event::default()
         .event("snapshot")
@@ -235,23 +232,16 @@ async fn task_stream(State(app): App) -> Response {
 
 /// `GET /api/tasks/{id}/events`: the Task's log as `event` frames (`id:` = `seq`) after
 /// `Last-Event-ID`, then live ones, then `end`.
-async fn task_events(
-    State(app): App,
-    extract::Path(id): extract::Path<i64>,
-    headers: HeaderMap,
-) -> Response {
-    let after = match headers
-        .get("last-event-id")
-        .map(|v| v.to_str().map(str::parse))
-    {
+async fn task_events(State(app): App, extract::Path(id): extract::Path<i64>, headers: HeaderMap) -> Response {
+    let after = match headers.get("last-event-id").map(|v| v.to_str().map(str::parse)) {
         None => 0,
         Some(Ok(Ok(n))) => n,
         Some(_) => return error(StatusCode::BAD_REQUEST, "Last-Event-ID is not a seq"),
     };
     let log = match app.follow(id, after) {
         Ok(Some(log)) => log,
-        Ok(None) => return error(StatusCode::NOT_FOUND, format!("no Task {id}")),
-        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Ok(None) => return error(StatusCode::NOT_FOUND, &format!("no Task {id}")),
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
     };
     let frames = ReceiverStream::new(log).map(|item| match item {
         LogItem::Event(e) => {
@@ -261,9 +251,7 @@ async fn task_events(
         // EventSource ignores data-less events.
         LogItem::End => Event::default().event("end").json_data(json!({})),
     });
-    Sse::new(frames)
-        .keep_alive(KeepAlive::default())
-        .into_response()
+    Sse::new(frames).keep_alive(KeepAlive::default()).into_response()
 }
 
 /// Serves the embedded page; unknown paths get `index.html`.
@@ -285,17 +273,16 @@ async fn page(uri: Uri) -> Response {
 }
 
 /// Parses `--listen`: `ip` or `ip:port`, loopback only.
+///
+/// # Errors
+/// `s` isn't an address, or isn't loopback.
 pub fn parse_listen(s: &str) -> Result<SocketAddr> {
     let addr = match s.parse::<IpAddr>() {
         Ok(ip) => SocketAddr::new(ip, DEFAULT_PORT),
-        Err(_) => s
-            .parse()
-            .with_context(|| format!("invalid address {s:?}"))?,
+        Err(_) => s.parse().with_context(|| format!("invalid address {s:?}"))?,
     };
     if !addr.ip().is_loopback() {
-        bail!(
-            "{addr} is not a loopback address; use tailscale serve or a reverse proxy for remote access"
-        );
+        bail!("{addr} is not a loopback address; use tailscale serve or a reverse proxy for remote access");
     }
     Ok(addr)
 }

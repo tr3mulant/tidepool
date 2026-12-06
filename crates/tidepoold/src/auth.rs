@@ -2,6 +2,7 @@
 //! token (HMAC), so rotating the token invalidates every cookie.
 
 use std::collections::HashMap;
+use std::fmt::Write;
 use std::sync::Arc;
 
 use axum::extract::{Query, Request, State};
@@ -27,17 +28,20 @@ impl Auth {
     pub fn new(token: &str) -> Self {
         let mut mac = Hmac::<Sha256>::new_from_slice(token.as_bytes()).unwrap();
         mac.update(b"tidepool session");
-        let session: String = mac
-            .finalize()
-            .into_bytes()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let session = hex(&mac.finalize().into_bytes());
         Auth {
             token: token.into(),
             session: session.into(),
         }
     }
+}
+
+/// Lowercase hex of `bytes`.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
+        let _ = write!(s, "{b:02x}"); // writing to a String can't fail
+        s
+    })
 }
 
 /// Wraps the whole router: `/login` is open; everything else needs the cookie.
@@ -57,9 +61,7 @@ pub async fn require(State(auth): State<Auth>, req: Request, next: Next) -> Resp
 }
 
 fn login(auth: &Auth, req: &Request) -> Response {
-    let query: HashMap<String, String> = Query::try_from_uri(req.uri())
-        .map(|Query(q)| q)
-        .unwrap_or_default();
+    let query: HashMap<String, String> = Query::try_from_uri(req.uri()).map(|Query(q)| q).unwrap_or_default();
     let Some(token) = query.get("token") else {
         return form("");
     };
@@ -68,10 +70,7 @@ fn login(auth: &Auth, req: &Request) -> Response {
     }
     // Browsers drop `Secure` cookies over http://localhost in Safari (see #43), so
     // only mark it Secure when a TLS-terminating proxy (tailscale serve) says so.
-    let https = req
-        .headers()
-        .get("x-forwarded-proto")
-        .is_some_and(|v| v == "https");
+    let https = req.headers().get("x-forwarded-proto").is_some_and(|v| v == "https");
     let cookie = format!(
         "{COOKIE}={}; Path=/; HttpOnly; SameSite=Strict{}",
         auth.session,
@@ -79,10 +78,7 @@ fn login(auth: &Auth, req: &Request) -> Response {
     );
     (
         StatusCode::SEE_OTHER,
-        [
-            (header::LOCATION, "/".to_string()),
-            (header::SET_COOKIE, cookie),
-        ],
+        [(header::LOCATION, "/".to_string()), (header::SET_COOKIE, cookie)],
     )
         .into_response()
 }

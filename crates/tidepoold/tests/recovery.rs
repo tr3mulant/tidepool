@@ -23,9 +23,7 @@ esac"#,
 async fn create(r: &axum::Router) -> Value {
     let req = Request::post("/api/tasks")
         .header("content-type", "application/json")
-        .body(Body::from(
-            json!({"repo": REPO, "message": "Fix it"}).to_string(),
-        ))
+        .body(Body::from(json!({"repo": REPO, "message": "Fix it"}).to_string()))
         .unwrap();
     let (status, text) = send(r, req).await;
     assert_eq!(status, StatusCode::CREATED, "{text}");
@@ -36,9 +34,7 @@ async fn create(r: &axum::Router) -> Value {
 /// Task's log has `wait_for` Events, then drops the daemon and its runtime, so no
 /// supervision runs after it (as when the process dies). Returns the Task's id.
 fn interrupted_task(h: &Harness, captain: &str, wait_for: usize) -> i64 {
-    h.factory_scenario(&format!(
-        "[ -e ran ] && exit 0\ntouch ran\n{captain}\nsleep 60 & wait"
-    ));
+    h.factory_scenario(&format!("[ -e ran ] && exit 0\ntouch ran\n{captain}\nsleep 60 & wait"));
     std::thread::scope(|s| {
         s.spawn(|| {
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -86,10 +82,7 @@ fn types(log: &[Value]) -> Vec<&str> {
 }
 
 fn hand_back_calls(h: &Harness) -> Vec<String> {
-    let calls = h
-        .gh_calls()
-        .into_iter()
-        .filter(|c| c[..2] != ["issue", "create"]);
+    let calls = h.gh_calls().into_iter().filter(|c| c[..2] != ["issue", "create"]);
     calls.map(|c| c[..2].join(" ")).collect()
 }
 
@@ -128,7 +121,8 @@ async fn a_claimed_task_that_failed_before_the_crash_is_handed_back_once() {
     let h = Harness::new();
     gh(&h);
     // The Captain fails, then the daemon dies before the process exits (no hand-back yet).
-    let failed = r#"echo '{"type":"result","ts":"t","outcome":"failed","reason":"usage limit hit","resets":"3pm (UTC)"}'"#;
+    let failed =
+        r#"echo '{"type":"result","ts":"t","outcome":"failed","reason":"usage limit hit","resets":"3pm (UTC)"}'"#;
     let id = interrupted_task(&h, &format!("{CLAIM}\n{failed}"), 2);
     assert_eq!(hand_back_calls(&h), Vec::<String>::new());
 
@@ -152,10 +146,7 @@ async fn a_claimed_task_that_failed_before_the_crash_is_handed_back_once() {
     drop(r);
     drop(d);
     let r = authed(&h.start()).await;
-    assert_eq!(
-        types(&after_restart(&r, id).await.1),
-        ["claim", "result", "log"]
-    );
+    assert_eq!(types(&after_restart(&r, id).await.1), ["claim", "result", "log"]);
     assert_eq!(hand_back_calls(&h).len(), 4);
 }
 

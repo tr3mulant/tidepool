@@ -101,10 +101,7 @@ async fn first_tool_call_also_means_working() {
     let r = authed(&h.start()).await;
     let (mut s, _) = send_message(&r).await;
     s.next().await;
-    assert_eq!(
-        status_names(&statuses(&mut s).await),
-        ["working", "blocked"]
-    );
+    assert_eq!(status_names(&statuses(&mut s).await), ["working", "blocked"]);
 }
 
 #[tokio::test]

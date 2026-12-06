@@ -5,3 +5,24 @@ members = ["crates/tidepool-core", "crates/tidepoold"]
 [workspace.package]
 edition = "2024"
 license = "MIT"
+rust-version = "1.100.1"
+
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+# Spec #33 says "forbid"; "deny" lets the one PR_SET_PDEATHSIG `pre_exec` in tidepool-core opt out
+# (no safe API exists for it). Every other `unsafe` still fails the build.
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+cast_lossless = "warn"
+cloned_instead_of_copied = "warn"
+format_collect = "warn"
+format_push_string = "warn"
+inefficient_to_string = "warn"
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+needless_pass_by_value = "warn"
+redundant_clone = "warn"
+return_self_not_must_use = "warn"
+unnecessary_wraps = "warn"

@@ -98,15 +98,8 @@ async fn replay_resumes_after_last_event_id() {
     let id = finished_task(&r).await;
 
     let uri = format!("/api/tasks/{id}/events");
-    assert_eq!(
-        seqs(&read_log(&mut sse_after(&r, &uri, "2").await).await),
-        [3, 4]
-    );
-    assert!(
-        read_log(&mut sse_after(&r, &uri, "4").await)
-            .await
-            .is_empty()
-    );
+    assert_eq!(seqs(&read_log(&mut sse_after(&r, &uri, "2").await).await), [3, 4]);
+    assert!(read_log(&mut sse_after(&r, &uri, "4").await).await.is_empty());
 }
 
 #[tokio::test]
@@ -125,10 +118,7 @@ async fn a_malformed_last_event_id_is_refused() {
 async fn an_unknown_task_has_no_events() {
     let h = Harness::new();
     let r = authed(&h.start()).await;
-    assert_eq!(
-        get(&r, "/api/tasks/99/events").await.0,
-        StatusCode::NOT_FOUND
-    );
+    assert_eq!(get(&r, "/api/tasks/99/events").await.0, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -153,10 +143,7 @@ async fn after_the_result_only_stderr_is_logged() {
     let id = finished_task(&r).await;
     // `end` waits for the process to exit, so this is the whole log.
     let log = read_log(&mut sse(&r, &format!("/api/tasks/{id}/events")).await).await;
-    assert_eq!(
-        lines(&log),
-        [line("result", ""), line("log", "removing container")]
-    );
+    assert_eq!(lines(&log), [line("result", ""), line("log", "removing container")]);
 }
 
 #[tokio::test]
@@ -255,10 +242,7 @@ async fn unparseable_stdout_is_logged_and_unknown_types_and_fields_are_kept() {
     let log = read_log(&mut sse(&r, &format!("/api/tasks/{id}/events")).await).await;
     assert_eq!(
         lines(&log)[..2],
-        [
-            line("log", "npm warn deprecated"),
-            line("log", r#"{"no":"type"}"#)
-        ]
+        [line("log", "npm warn deprecated"), line("log", r#"{"no":"type"}"#)]
     );
     assert_eq!(
         log[2..],

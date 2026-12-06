@@ -39,21 +39,12 @@ fn login_url_is_printed_on_every_start_with_a_kept_token() {
     let first = printed_login_url(&h);
     let token = std::fs::read_to_string(h.data.join("token")).unwrap();
     assert!(token.trim().len() >= 32, "{token:?}");
-    assert!(
-        first.contains(&format!("/login?token={}", token.trim())),
-        "{first}"
-    );
-    let mode = std::fs::metadata(h.data.join("token"))
-        .unwrap()
-        .permissions()
-        .mode();
+    assert!(first.contains(&format!("/login?token={}", token.trim())), "{first}");
+    let mode = std::fs::metadata(h.data.join("token")).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
 
     let second = printed_login_url(&h);
-    assert!(
-        second.contains(&format!("/login?token={}", token.trim())),
-        "{second}"
-    );
+    assert!(second.contains(&format!("/login?token={}", token.trim())), "{second}");
 }
 
 async fn login_response(router: &Router, uri: &str, proto: Option<&str>) -> Response {
@@ -61,11 +52,7 @@ async fn login_response(router: &Router, uri: &str, proto: Option<&str>) -> Resp
     if let Some(p) = proto {
         req = req.header("x-forwarded-proto", p);
     }
-    router
-        .clone()
-        .oneshot(req.body(Body::empty()).unwrap())
-        .await
-        .unwrap()
+    router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap()
 }
 
 #[tokio::test]
@@ -78,14 +65,8 @@ async fn login_sets_an_httponly_strict_cookie_and_redirects_to_the_page() {
     let cookie = res.headers()[header::SET_COOKIE].to_str().unwrap();
     assert!(cookie.contains("HttpOnly"), "{cookie}");
     assert!(cookie.contains("SameSite=Strict"), "{cookie}");
-    assert!(
-        !cookie.contains("Secure"),
-        "Safari drops Secure over http: {cookie}"
-    );
-    assert!(
-        !cookie.contains(&d.token),
-        "cookie must not carry the token: {cookie}"
-    );
+    assert!(!cookie.contains("Secure"), "Safari drops Secure over http: {cookie}");
+    assert!(!cookie.contains(&d.token), "cookie must not carry the token: {cookie}");
 
     let pair = cookie.split(';').next().unwrap();
     let req = Request::get("/")
@@ -103,19 +84,9 @@ async fn cookie_is_secure_only_behind_an_https_proxy() {
     let d = h.start();
     let uri = format!("/login?token={}", d.token);
     let res = login_response(&d.router(), &uri, Some("https")).await;
-    assert!(
-        res.headers()[header::SET_COOKIE]
-            .to_str()
-            .unwrap()
-            .contains("; Secure")
-    );
+    assert!(res.headers()[header::SET_COOKIE].to_str().unwrap().contains("; Secure"));
     let res = login_response(&d.router(), &uri, Some("http")).await;
-    assert!(
-        !res.headers()[header::SET_COOKIE]
-            .to_str()
-            .unwrap()
-            .contains("Secure")
-    );
+    assert!(!res.headers()[header::SET_COOKIE].to_str().unwrap().contains("Secure"));
 }
 
 #[tokio::test]
@@ -128,25 +99,14 @@ async fn api_without_a_valid_cookie_is_401() {
         .unwrap();
     assert_eq!(send(&d.router(), post).await.0, StatusCode::UNAUTHORIZED);
     for uri in ["/api", "/api/tasks", "/api/tasks/stream"] {
-        assert_eq!(
-            get(&d.router(), uri).await.0,
-            StatusCode::UNAUTHORIZED,
-            "{uri}"
-        );
+        assert_eq!(get(&d.router(), uri).await.0, StatusCode::UNAUTHORIZED, "{uri}");
         let req = Request::get(uri)
             .header(header::COOKIE, "tidepool=forged")
             .body(Body::empty())
             .unwrap();
-        assert_eq!(
-            send(&d.router(), req).await.0,
-            StatusCode::UNAUTHORIZED,
-            "{uri}"
-        );
+        assert_eq!(send(&d.router(), req).await.0, StatusCode::UNAUTHORIZED, "{uri}");
     }
-    assert_ne!(
-        get(&authed(&d).await, "/api/tasks").await.0,
-        StatusCode::UNAUTHORIZED
-    );
+    assert_ne!(get(&authed(&d).await, "/api/tasks").await.0, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

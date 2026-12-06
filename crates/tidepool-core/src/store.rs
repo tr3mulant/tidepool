@@ -2,13 +2,13 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result};
 use rusqlite::OptionalExtension;
 use serde_json::{Map, Value};
 
 use crate::gh::{Ending, Issue};
-use crate::{Status, Task};
+use crate::{Error, Result, Status, Task};
 
+#[derive(Debug)]
 pub struct Store {
     conn: rusqlite::Connection,
 }
@@ -44,15 +44,20 @@ const MIGRATIONS: &[&str] = &[
 ];
 
 /// The columns [`task_row`] reads, in its order.
-const TASK_COLS: &str =
-    "id, repo, issue, issue_url, title, status, reason, pr_url, created_at, updated_at";
+const TASK_COLS: &str = "id, repo, issue, issue_url, title, status, reason, pr_url, created_at, updated_at";
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ')";
 
 impl Store {
+    /// Opens (creating if needed) and migrates the store.
+    ///
+    /// # Errors
+    /// The file can't be opened or a migration fails.
     pub fn open(path: &Path) -> Result<Store> {
-        let mut conn = rusqlite::Connection::open(path)
-            .with_context(|| format!("opening {}", path.display()))?;
+        let mut conn = rusqlite::Connection::open(path).map_err(|err| Error::OpenStore {
+            path: path.to_path_buf(),
+            err,
+        })?;
         let done: usize = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(done) {
             let tx = conn.transaction()?;
@@ -64,6 +69,9 @@ impl Store {
     }
 
     /// Stores a new Task in `starting` for a freshly created issue.
+    ///
+    /// # Errors
+    /// The store fails.
     pub fn insert_task(&self, repo: &str, issue: &Issue, title: &str) -> Result<Task> {
         Ok(self.conn.query_row(
             &format!(
@@ -78,13 +86,10 @@ impl Store {
 
     /// Sets a Task's status, `reason` and `pr_url`; returns the updated Task.
     /// A claimed Task that turns `failed` or `cancelled` now owes a hand-back.
-    pub fn set_status(
-        &self,
-        id: i64,
-        status: Status,
-        reason: Option<&str>,
-        pr_url: Option<&str>,
-    ) -> Result<Task> {
+    ///
+    /// # Errors
+    /// The store fails.
+    pub fn set_status(&self, id: i64, status: Status, reason: Option<&str>, pr_url: Option<&str>) -> Result<Task> {
         Ok(self.conn.query_row(
             &format!(
                 "UPDATE tasks SET status = ?2, reason = ?3, pr_url = ?4, updated_at = {NOW},
@@ -98,13 +103,18 @@ impl Store {
     }
 
     /// Records that a Task's Captain claimed its issue, so it is handed back if the Task fails.
+    ///
+    /// # Errors
+    /// The store fails.
     pub fn set_claimed(&self, id: i64) -> Result<()> {
-        self.conn
-            .execute("UPDATE tasks SET claimed = 1 WHERE id = ?1", [id])?;
+        self.conn.execute("UPDATE tasks SET claimed = 1 WHERE id = ?1", [id])?;
         Ok(())
     }
 
     /// Ids of the Tasks that still owe their issue a hand-back.
+    ///
+    /// # Errors
+    /// The store fails.
     pub fn pending_hand_backs(&self) -> Result<Vec<i64>> {
         let mut stmt = self
             .conn
@@ -115,6 +125,9 @@ impl Store {
 
     /// The hand-back a Task still owes, if any: the Task and how it ended (`resets` and
     /// `kept` from its log's last `result`).
+    ///
+    /// # Errors
+    /// The store fails.
     pub fn pending_hand_back(&self, id: i64) -> Result<Option<(Task, Ending)>> {
         let task = self
             .conn
@@ -146,6 +159,9 @@ impl Store {
     }
 
     /// The hand-back step ran (whatever it found); the Task owes nothing more.
+    ///
+    /// # Errors
+    /// The store fails.
     pub fn hand_back_done(&self, id: i64) -> Result<()> {
         self.conn
             .execute("UPDATE tasks SET hand_back_pending = 0 WHERE id = ?1", [id])?;
@@ -153,18 +169,20 @@ impl Store {
     }
 
     /// One Task, if it exists.
+    ///
+    /// # Errors
+    /// The store fails.
     pub fn task(&self, id: i64) -> Result<Option<Task>> {
         Ok(self
             .conn
-            .query_row(
-                &format!("SELECT {TASK_COLS} FROM tasks WHERE id = ?1"),
-                [id],
-                task_row,
-            )
+            .query_row(&format!("SELECT {TASK_COLS} FROM tasks WHERE id = ?1"), [id], task_row)
             .optional()?)
     }
 
     /// Every Task, oldest first.
+    ///
+    /// # Errors
+    /// The store fails.
     pub fn tasks(&self) -> Result<Vec<Task>> {
         let mut stmt = self
             .conn
@@ -175,11 +193,14 @@ impl Store {
 
     /// Appends an Event (`{type, ts?, …payload}`) to a Task's log with the next `seq`;
     /// a missing `ts` becomes now. Returns the Event as the page sees it.
+    ///
+    /// # Errors
+    /// `type` isn't a string, or the store fails.
     pub fn append_event(&self, task_id: i64, event: &Map<String, Value>) -> Result<Value> {
         let mut payload = event.clone();
         let kind = match payload.remove("type") {
             Some(Value::String(t)) => t,
-            other => anyhow::bail!("event type {other:?} is not a string"),
+            other => return Err(Error::EventType(format!("{other:?}"))),
         };
         let ts = match payload.remove("ts") {
             Some(Value::String(ts)) => Some(ts),
@@ -198,6 +219,9 @@ impl Store {
     }
 
     /// A Task's whole log, in `seq` order, as the page sees it.
+    ///
+    /// # Errors
+    /// The store fails.
     pub fn events(&self, task_id: i64) -> Result<Vec<Value>> {
         let mut stmt = self
             .conn
@@ -226,9 +250,8 @@ fn task_row(r: &rusqlite::Row) -> rusqlite::Result<Task> {
 /// An Event as the page sees it, `{seq, ts, type, …payload}`, from a row of `seq, ts, type, payload`.
 fn event_row(r: &rusqlite::Row) -> rusqlite::Result<Value> {
     let payload: String = r.get(3)?;
-    let mut event: Map<String, Value> = serde_json::from_str(&payload).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, e.into())
-    })?;
+    let mut event: Map<String, Value> = serde_json::from_str(&payload)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, e.into()))?;
     event.insert("seq".into(), r.get::<_, i64>(0)?.into());
     event.insert("ts".into(), r.get::<_, String>(1)?.into());
     event.insert("type".into(), r.get::<_, String>(2)?.into());

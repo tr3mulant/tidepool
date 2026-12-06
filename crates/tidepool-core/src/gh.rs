@@ -9,16 +9,19 @@ use crate::Status;
 
 /// The `gh` CLI, run with `path` as PATH (`None` inherits the daemon's).
 /// Errors are gh's stderr (or what went wrong running it).
+#[derive(Debug)]
 pub struct Gh {
     pub path: Option<OsString>,
 }
 
+#[derive(Debug)]
 pub struct Issue {
     pub number: u64,
     pub url: String,
 }
 
 /// How a claimed Task ended, for its hand-back comment.
+#[derive(Debug)]
 pub struct Ending {
     /// `failed` or `cancelled`.
     pub outcome: Status,
@@ -56,6 +59,9 @@ impl Gh {
     }
 
     /// `gh issue create` labelled `ready-for-agent`, under the developer's account.
+    ///
+    /// # Errors
+    /// gh fails or prints no issue URL.
     pub fn create_issue(&self, repo: &str, title: &str, body: &str) -> Result<Issue, String> {
         let stdout = self.run(&[
             "issue",
@@ -82,25 +88,28 @@ impl Gh {
     /// account, so not `@me`), swap `agent:working` for `ready-for-human` and comment how
     /// the Task ended. Returns a line for the Task log; `Err` names the failed step and
     /// the manual fix. Never retried.
+    ///
+    /// # Errors
+    /// A gh step failed; the message names it and the manual fix.
     pub fn hand_back(&self, repo: &str, issue: u64, end: &Ending) -> Result<String, String> {
         let number = issue.to_string();
         let ended = match end.outcome {
             Status::Cancelled => "was cancelled",
             _ => "failed",
         };
-        let mut details = format!("Reason: {}", end.reason);
-        if let Some(r) = &end.resets {
-            details += &format!("\nUsage limit resets {r}.");
-        }
-        if let Some(k) = &end.kept {
-            details += &format!("\nKept: {k}");
-        }
+        let resets = end.resets.as_ref().map(|r| format!("\nUsage limit resets {r}."));
+        let kept = end.kept.as_ref().map(|k| format!("\nKept: {k}"));
+        let details = format!(
+            "Reason: {}{}{}",
+            end.reason,
+            resets.unwrap_or_default(),
+            kept.unwrap_or_default()
+        );
         let failed = |step: &str, fix: &str, e: String| {
             format!("handing #{issue} back failed at {step}: {e}\nFix by hand: {fix}")
         };
-        let release = format!(
-            "unassign #{issue}, remove agent:working, add ready-for-human, and comment why the Task {ended}."
-        );
+        let release =
+            format!("unassign #{issue}, remove agent:working, add ready-for-human, and comment why the Task {ended}.");
         let comment = |body: String| {
             self.run(&["issue", "comment", &number, "--repo", repo, "--body", &body])
                 .map_err(|e| {
@@ -140,26 +149,14 @@ impl Gh {
         }
 
         let state = self
-            .json(&[
-                "issue",
-                "view",
-                &number,
-                "--repo",
-                repo,
-                "--json",
-                "labels,assignees",
-            ])
+            .json(&["issue", "view", &number, "--repo", repo, "--json", "labels,assignees"])
             .map_err(|e| failed("reading its labels", &release, e))?;
         let names = |list: &str, key: &str| -> Vec<String> {
             let items = state[list].as_array().into_iter().flatten();
-            items
-                .filter_map(|i| i[key].as_str().map(String::from))
-                .collect()
+            items.filter_map(|i| i[key].as_str().map(String::from)).collect()
         };
         if !names("labels", "name").iter().any(|l| l == "agent:working") {
-            return Ok(format!(
-                "left #{issue} untouched: it no longer has agent:working"
-            ));
+            return Ok(format!("left #{issue} untouched: it no longer has agent:working"));
         }
 
         let assignees = names("assignees", "login").join(",");
@@ -167,12 +164,7 @@ impl Gh {
         if !assignees.is_empty() {
             edit.extend(["--remove-assignee", &assignees]);
         }
-        edit.extend([
-            "--remove-label",
-            "agent:working",
-            "--add-label",
-            "ready-for-human",
-        ]);
+        edit.extend(["--remove-label", "agent:working", "--add-label", "ready-for-human"]);
         self.run(&edit)
             .map_err(|e| failed("unassigning and relabelling", &release, e))?;
         comment(format!("Handed back: the Task {ended}.\n\n{details}"))?;

@@ -12,9 +12,7 @@ async fn create(router: &Router, message: &str) -> Value {
     loop {
         let req = Request::post("/api/tasks")
             .header("content-type", "application/json")
-            .body(Body::from(
-                json!({"repo": REPO, "message": message}).to_string(),
-            ))
+            .body(Body::from(json!({"repo": REPO, "message": message}).to_string()))
             .unwrap();
         let (status, text) = send(router, req).await;
         if status == StatusCode::CONFLICT && std::time::Instant::now() < deadline {

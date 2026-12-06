@@ -43,11 +43,7 @@ fn second_daemon_on_same_data_dir_is_refused() {
     let _first = h.start();
     let out = h.run_bin(&["--listen", "127.0.0.1:0"]);
     assert!(!out.status.success());
-    assert!(
-        stderr(&out).contains("another tidepoold"),
-        "{}",
-        stderr(&out)
-    );
+    assert!(stderr(&out).contains("another tidepoold"), "{}", stderr(&out));
 }
 
 /// `Daemon::start` with these options must fail; returns its error message.
@@ -101,7 +97,9 @@ fn preflight_refuses_node_missing_from_path() {
 #[test]
 fn preflight_refuses_when_gh_is_not_logged_in() {
     let h = Harness::new();
-    h.gh_script(r#"[ "$1 $2" = "auth status" ] && { echo 'You are not logged into any GitHub hosts' >&2; exit 1; }; exit 0"#);
+    h.gh_script(
+        r#"[ "$1 $2" = "auth status" ] && { echo 'You are not logged into any GitHub hosts' >&2; exit 1; }; exit 0"#,
+    );
     let err = start_err(h.options());
     assert!(
         err.contains("gh auth status") && err.contains("not logged into"),
@@ -161,10 +159,7 @@ fn harness_fakes_record_and_replay() {
         String::from_utf8_lossy(&out.stdout),
         "https://github.com/acme/widgets/issues/7\n"
     );
-    assert_eq!(
-        h.gh_calls(),
-        vec![vec!["issue", "create", "--body", "two\nlines"]]
-    );
+    assert_eq!(h.gh_calls(), vec![vec!["issue", "create", "--body", "two\nlines"]]);
 
     h.factory_scenario("echo \"$@\"; exit 3");
     let out = std::process::Command::new(h.factory.join("node_modules/.bin/tsx"))
