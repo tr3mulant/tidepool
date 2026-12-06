@@ -11,10 +11,29 @@ It has a Rust core, uses [Sandcastle](https://github.com/tr3mulant/sandcastle-fa
 - Run `tidepoold` as **your own user**, not root. Captains run under it, and so do the issues it creates.
 - That user is in the **`docker` group** (`docker info` works without sudo).
 - **`node`** is on the daemon's `PATH`.
-- **`gh auth login`** done for that user. Issues are created under your account.
+- **`gh`** logged in for that user, ideally with a narrow token (see [GitHub access](#github-access)). Issues are created under your account.
 - A **sandcastle-factory** checkout at or after [`9f75fc6`](https://github.com/tr3mulant/sandcastle-factory/commit/9f75fc64a2ae8926085c4cdb30553f1e2d4b5965) (the merge of [tr3mulant/sandcastle-factory#56](https://github.com/tr3mulant/sandcastle-factory/pull/56), the `--events` mode), with `npm ci` run and its `.env` filled in. Earlier commits don't speak the protocol the daemon expects. Updating the factory is a manual step; do it while no Tasks run.
 
 On start, `tidepoold` checks all of this: the factory dir, `<factory>/node_modules/.bin/tsx`, `<factory>/.env`, `node` on `PATH`, `gh auth status`, `docker info`. If anything fails, it exits non-zero and names what's missing.
+
+### GitHub access
+
+tidepool keeps no credentials of its own: the daemon runs `gh` as you. A plain `gh auth login` grants `repo` scope over every repository you can reach, which is far more than the daemon uses. It only ever:
+
+- creates issues in your Target Repos (`gh issue create`);
+- on a failed or cancelled Task, reads an issue's labels and assignees, lists open PRs from `agent/issue-<n>`, then unassigns, relabels and comments (`gh issue view|edit|comment`, `gh pr list`).
+
+So give it a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) instead:
+
+- **Repository access:** only the repos listed in `tidepool.toml`.
+- **Permissions:** Issues: read and write; Pull requests: read (Metadata: read is added automatically).
+
+```sh
+gh auth login --with-token < token.txt && rm token.txt
+gh auth status
+```
+
+`gh` stores the token in the system keyring, or in `~/.config/gh/hosts.yml` (mode 0600) when there's no keyring, as on most headless machines. Add a repo to `tidepool.toml` → add it to the token too, or its first Task fails at `gh issue create` (a 502 on the page).
 
 ## Build
 
