@@ -1,9 +1,16 @@
+# Every root-level dotfile/dotdir is ignored: agent and editor scratch (.claude/, .cursor/, ...)
+# and local secrets. Allow-list the ones the project owns.
+/.*
+!/.gitignore
+!/.github/
+
 /target
 **/*.rs.bk
 node_modules/
 dist/
 *.db
 *.db-*
+# Not root-anchored on purpose: also catch these in subdirs (e.g. web/).
 .DS_Store
 .env
-.env.*/.tidepool/
+.env.*
