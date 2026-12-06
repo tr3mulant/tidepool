@@ -23,7 +23,7 @@ pub struct Issue {
 /// How a claimed Task ended, for its hand-back comment.
 #[derive(Debug)]
 pub struct Ending {
-    /// `failed` or `cancelled`.
+    /// `failed` or `canceled`.
     pub outcome: Status,
     pub reason: String,
     /// Claude's usage-limit reset time, as the Captain reported it.
@@ -58,7 +58,7 @@ impl Gh {
         serde_json::from_str(&out).map_err(|e| format!("gh printed no JSON ({e}): {out}"))
     }
 
-    /// `gh issue create` labelled `ready-for-agent`, under the developer's account.
+    /// `gh issue create` labeled `ready-for-agent`, under the developer's account.
     ///
     /// # Errors
     /// gh fails or prints no issue URL.
@@ -94,7 +94,7 @@ impl Gh {
     pub fn hand_back(&self, repo: &str, issue: u64, end: &Ending) -> Result<String, String> {
         let number = issue.to_string();
         let ended = match end.outcome {
-            Status::Cancelled => "was cancelled",
+            Status::Canceled => "was canceled",
             _ => "failed",
         };
         let resets = end.resets.as_ref().map(|r| format!("\nUsage limit resets {r}."));
@@ -166,7 +166,7 @@ impl Gh {
         }
         edit.extend(["--remove-label", "agent:working", "--add-label", "ready-for-human"]);
         self.run(&edit)
-            .map_err(|e| failed("unassigning and relabelling", &release, e))?;
+            .map_err(|e| failed("unassigning and relabeling", &release, e))?;
         comment(format!("Handed back: the Task {ended}.\n\n{details}"))?;
         Ok(format!(
             "handed #{issue} back: unassigned, removed agent:working, added ready-for-human"

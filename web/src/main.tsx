@@ -5,7 +5,7 @@ import { SendBar } from "./SendBar";
 import { useTasks, type Status, type Task } from "./tasks";
 import { TaskLog } from "./TaskLog";
 
-const STATUSES: Status[] = ["starting", "working", "pr_opened", "blocked", "failed", "cancelled"];
+const STATUSES: Status[] = ["starting", "working", "pr_opened", "blocked", "failed", "canceled"];
 const live = (t: Task) => t.status === "starting" || t.status === "working";
 const label = (s: string) => s.replace("_", " ");
 const taskHref = (id: number) => `#task-${id}`;
@@ -51,13 +51,13 @@ function Counts({ tasks }: { tasks: Task[] }) {
   );
 }
 
-function TaskHeader({ task, cancelling, onCancel }: { task: Task; cancelling: boolean; onCancel: () => void }) {
+function TaskHeader({ task, canceling, onCancel }: { task: Task; canceling: boolean; onCancel: () => void }) {
   return (
     <>
       <b>
         #{task.issue} {task.title}
       </b>
-      {live(task) && cancelling ? <Badge status="cancelled" text="cancelling" /> : <Badge status={task.status} />}
+      {live(task) && canceling ? <Badge status="canceled" text="canceling" /> : <Badge status={task.status} />}
       <a href={task.issue_url} target="_blank" rel="noreferrer">
         {task.repo}#{task.issue}
       </a>
@@ -68,7 +68,7 @@ function TaskHeader({ task, cancelling, onCancel }: { task: Task; cancelling: bo
       )}
       {task.reason && <span className={`status-${task.status}`}>{task.reason}</span>}
       {live(task) && (
-        <button onClick={onCancel} disabled={cancelling}>
+        <button onClick={onCancel} disabled={canceling}>
           Cancel
         </button>
       )}
@@ -111,7 +111,7 @@ function RepoTable({ tasks }: { tasks: Task[] }) {
 function App() {
   const { repos, tasks } = useTasks();
   const hash = useHash();
-  const [cancelling, setCancelling] = useState<Set<number>>(new Set());
+  const [canceling, setCanceling] = useState<Set<number>>(new Set());
   const [cancelError, setCancelError] = useState("");
 
   const taskId = /^#task-(\d+)$/.exec(hash)?.[1];
@@ -123,7 +123,7 @@ function App() {
 
   async function cancel(id: number) {
     setCancelError("");
-    setCancelling((cur) => new Set(cur).add(id));
+    setCanceling((cur) => new Set(cur).add(id));
     try {
       const res = await fetch(`/api/tasks/${id}/cancel`, { method: "POST" });
       if (!res.ok) {
@@ -132,7 +132,7 @@ function App() {
       }
     } catch (e) {
       setCancelError(`cancel failed: ${e instanceof Error ? e.message : String(e)}`);
-      setCancelling((cur) => {
+      setCanceling((cur) => {
         const next = new Set(cur);
         next.delete(id);
         return next;
@@ -170,7 +170,7 @@ function App() {
       <main>
         <header>
           {taskId !== undefined ? (
-            task && <TaskHeader task={task} cancelling={cancelling.has(task.id)} onCancel={() => cancel(task.id)} />
+            task && <TaskHeader task={task} canceling={canceling.has(task.id)} onCancel={() => cancel(task.id)} />
           ) : (
             <>
               <b>{repo}</b>

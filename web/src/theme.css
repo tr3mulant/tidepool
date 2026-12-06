@@ -1,4 +1,4 @@
-/* Dark only. Every colour on the page is one of these semantic tokens; nothing else names a colour. */
+/* Dark only. Every color on the page is one of these semantic tokens; nothing else names a color. */
 :root {
   color-scheme: dark;
   --bg: #14161a;
@@ -21,7 +21,7 @@
   --status-pr_opened: #3fb950;
   --status-blocked: #d29922;
   --status-failed: #f85149;
-  --status-cancelled: #6e7681;
+  --status-canceled: #6e7681;
 }
 
 * {
@@ -74,13 +74,13 @@ button:disabled {
   white-space: pre-wrap;
 }
 
-/* Status colours: badges, dots, the result marker. */
+/* Status colors: badges, dots, the result marker. */
 .status-starting { color: var(--status-starting); }
 .status-working { color: var(--status-working); }
 .status-pr_opened { color: var(--status-pr_opened); }
 .status-blocked { color: var(--status-blocked); }
 .status-failed { color: var(--status-failed); }
-.status-cancelled { color: var(--status-cancelled); }
+.status-canceled { color: var(--status-canceled); }
 
 .badge {
   display: inline-flex;

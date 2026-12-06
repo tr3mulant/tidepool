@@ -930,6 +930,7 @@ dependencies = [
  "http-body-util",
  "include_dir",
  "nix",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-export type Status = "starting" | "working" | "pr_opened" | "blocked" | "failed" | "cancelled";
+export type Status = "starting" | "working" | "pr_opened" | "blocked" | "failed" | "canceled";
 
 export interface Task {
   id: number;

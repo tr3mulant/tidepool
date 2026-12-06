@@ -62,7 +62,7 @@ impl Config {
 }
 
 /// A Task's status: `starting` → `working` → one terminal status.
-/// Serialised (JSON and DB) as its snake_case name.
+/// Serialized (JSON and DB) as its snake_case name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
@@ -71,7 +71,7 @@ pub enum Status {
     PrOpened,
     Blocked,
     Failed,
-    Cancelled,
+    Canceled,
 }
 
 impl Status {
@@ -82,7 +82,7 @@ impl Status {
             Status::PrOpened => "pr_opened",
             Status::Blocked => "blocked",
             Status::Failed => "failed",
-            Status::Cancelled => "cancelled",
+            Status::Canceled => "canceled",
         }
     }
 
@@ -93,7 +93,7 @@ impl Status {
 
     /// A claimed Task ending this way hands its issue back.
     fn needs_hand_back(self) -> bool {
-        matches!(self, Status::Failed | Status::Cancelled)
+        matches!(self, Status::Failed | Status::Canceled)
     }
 }
 
@@ -106,7 +106,7 @@ impl FromStr for Status {
             "pr_opened" => Status::PrOpened,
             "blocked" => Status::Blocked,
             "failed" => Status::Failed,
-            "cancelled" => Status::Cancelled,
+            "canceled" => Status::Canceled,
             _ => return Err(format!("unknown status {s:?}")),
         })
     }

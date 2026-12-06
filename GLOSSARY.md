@@ -11,7 +11,7 @@ A GitHub repo, named `owner/repo`, that tidepool runs Captains against. Same mea
 _Avoid_: project, target, client repo, harbor
 
 **Task**:
-One unit of work that starts from a chat message and is carried out by one Captain, tracked by its status until it ends: done, failed or cancelled.
+One unit of work that starts from a chat message and is carried out by one Captain, tracked by its status until it ends: done, failed or canceled.
 _Avoid_: job, run, ticket
 
 **Turn**:
