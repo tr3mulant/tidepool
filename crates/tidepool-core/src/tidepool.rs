@@ -292,6 +292,12 @@ impl Tidepool {
             c.canceled = true;
             c.pgid
         };
+        self.kill(id, pgid);
+        Ok(Cancel::Accepted)
+    }
+
+    /// SIGTERM to a Captain's process group, SIGKILL if it's still running after the grace period.
+    fn kill(self: &Arc<Self>, id: i64, pgid: i32) {
         signal_group(pgid, Signal::SIGTERM);
         let me = self.clone();
         tokio::spawn(async move {
@@ -300,7 +306,6 @@ impl Tidepool {
                 signal_group(pgid, Signal::SIGKILL);
             }
         });
-        Ok(Cancel::Accepted)
     }
 
     /// Graceful stop: SIGTERM to every Captain, SIGKILL to those still running after the
@@ -434,7 +439,7 @@ impl Tidepool {
         let mut cmd = tokio::process::Command::new(&tsx);
         cmd.args(["--env-file=.env", "src/main.ts", &task.repo])
             .arg(task.issue.to_string())
-            .arg("--events")
+            .args(["--events", "--signature", SIGNATURE])
             .current_dir(factory)
             .process_group(0)
             .stdin(Stdio::null())
@@ -467,13 +472,22 @@ impl Tidepool {
         }
     }
 
-    /// Follows the Captain: every stdout Event is logged, the first `text`/`toolCall` →
-    /// `working`, `result` → its outcome. After the `result`, stdout is drained unread
-    /// and the exit code doesn't count; stderr lines are logged as `log {text}` until
-    /// the process exits. Then: the daemon's own `result` if the Captain sent none,
-    /// the hand-back if one is owed, and the repo is released.
+    /// Follows the Captain: the first stdout line must be a v1 `version` line, else the
+    /// Captain is killed and the Task fails. Then every stdout Event is logged, the first
+    /// `text`/`toolCall` → `working`, `result` → its outcome. After the `result` (or a
+    /// rejection), stdout is drained unread and the exit code doesn't count; stderr lines
+    /// are logged as `log {text}` until the process exits. Then: the daemon's own `result`
+    /// if the Captain sent none, the hand-back if one is owed, and the repo is released.
     async fn supervise(self: Arc<Self>, task: Task, mut child: Child) {
         let id = task.id;
+        let pgid = child.id().expect("not yet waited") as i32;
+        // Rejects the Captain: the version check failed.
+        let reject = |why: &str| {
+            self.kill(id, pgid);
+            let check = format!("check #{}: a slow kill can land after the claim", task.issue);
+            self.fail(id, &format!("{why}; {check}"));
+        };
+        let mut versioned = false;
         // Byte segments, not `lines()`: a non-UTF-8 line must not stop the reading.
         let mut stdout = BufReader::new(child.stdout.take().unwrap()).split(b'\n');
         let mut stderr = BufReader::new(child.stderr.take().unwrap()).split(b'\n');
@@ -485,17 +499,31 @@ impl Tidepool {
                 l = stderr.next_segment(), if stderr_open => (l, false),
             };
             let Ok(Some(line)) = line else {
-                *(if from_stdout {
-                    &mut stdout_open
-                } else {
-                    &mut stderr_open
-                }) = false;
+                if !from_stdout {
+                    stderr_open = false;
+                    continue;
+                }
+                stdout_open = false;
+                // A cancel or stop can end the stream first; that is not the factory's fault.
+                let canceled = self.captains.lock().unwrap().get(&id).is_some_and(|c| c.canceled);
+                if !versioned && !has_result && !canceled && !self.stopping.load(Ordering::SeqCst) {
+                    has_result = true;
+                    reject(NO_VERSION);
+                }
                 continue;
             };
             if has_result && from_stdout {
                 continue; // keep draining so the Captain never blocks on a full pipe
             }
             let line = String::from_utf8_lossy(&line);
+            if from_stdout && !versioned {
+                versioned = true;
+                if let Err(why) = check_version(&line) {
+                    has_result = true;
+                    reject(&why);
+                    continue;
+                }
+            }
             // An Event is a stdout JSON object with a string `type`; anything else is a `log` line.
             let parsed = match serde_json::from_str::<Value>(&line) {
                 Ok(Value::Object(e)) if from_stdout && e.get("type").is_some_and(Value::is_string) => e,
@@ -552,6 +580,26 @@ impl Tidepool {
         // After the hand-back, so the repo's next Task never races it.
         self.finish(&task);
     }
+}
+
+/// The Signature the Captain starts its comments and PR bodies with.
+const SIGNATURE: &str = "> [!NOTE]\n> ⚓ **[Tidepool Captain](https://github.com/tr3mulant/tidepool) at the helm**";
+
+const NO_VERSION: &str = "no version line: factory older than protocol v1";
+
+/// The Frontend Protocol check on a Captain's first stdout line: `Err` says why it's rejected.
+fn check_version(line: &str) -> Result<(), String> {
+    let v: Value = serde_json::from_str(line).unwrap_or_default();
+    if v["type"] != "version" {
+        return Err(NO_VERSION.into());
+    }
+    if v["protocol"] == 1 {
+        return Ok(());
+    }
+    Err(format!(
+        "factory speaks Frontend Protocol v{}; tidepool speaks v1",
+        v["protocol"]
+    ))
 }
 
 /// Signals a Captain's whole process group: tsx and the node child it runs.

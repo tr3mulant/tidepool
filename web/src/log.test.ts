@@ -19,6 +19,11 @@ test("consecutive text chunks become one line stamped with the first chunk", () 
   ]);
 });
 
+test("the factory's version line is stored but not shown", () => {
+  const out = lines([ev(1, "version", { protocol: 1 }), ev(2, "text", { text: "Hi" })]);
+  assert.deepEqual(out, [{ seq: 2, ts: "t2", type: "text", text: "Hi" }]);
+});
+
 test("adding events never edits the lines already built from earlier ones", () => {
   const first = [ev(1, "text", { text: "a" })];
   const before = lines(first);

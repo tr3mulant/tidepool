@@ -7,6 +7,10 @@ use serde_json::Value;
 
 use crate::Status;
 
+/// The Harbor Log header: every comment tidepool posts starts with it, so readers can tell
+/// it from the developer's own words.
+const HARBOR_LOG: &str = "> [!NOTE]\n> 🌊 **[tidepool](https://github.com/tr3mulant/tidepool) harbor log**";
+
 /// The `gh` CLI, run with `path` as PATH (`None` inherits the daemon's).
 /// Errors are gh's stderr (or what went wrong running it).
 #[derive(Debug)]
@@ -111,6 +115,7 @@ impl Gh {
         let release =
             format!("unassign #{issue}, remove agent:working, add ready-for-human, and comment why the Task {ended}.");
         let comment = |body: String| {
+            let body = format!("{HARBOR_LOG}\n\n{body}");
             self.run(&["issue", "comment", &number, "--repo", repo, "--body", &body])
                 .map_err(|e| {
                     let fix = format!("comment on #{issue} why the Task {ended}: {}", end.reason);

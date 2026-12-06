@@ -22,6 +22,14 @@ _Avoid_: run, iteration, round
 One record a Captain reports about its progress while it runs, kept so the Task's log can be replayed.
 _Avoid_: message, log line
 
+**Hand-back**:
+Giving a claimed issue back to the developer when its Task fails or is canceled: unassign it, swap `agent:working` for `ready-for-human`, and comment why. tidepool's Hand-back ends at `ready-for-human` (story 42), unlike sandcastle-factory's own, which ends at `ready-for-agent`.
+_Avoid_: release, unclaim
+
+**Harbor Log**:
+The header every comment tidepool posts on GitHub starts with, so readers can tell it from the developer's own words.
+_Avoid_: signature (that is what the Captain signs its own comments and PR bodies with)
+
 ### Roles
 
 **Harbormaster**:

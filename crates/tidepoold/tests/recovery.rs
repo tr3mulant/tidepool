@@ -4,7 +4,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{Harness, REPO, authed, send, sse};
+use common::{HARBOR_LOG, Harness, REPO, authed, send, sse};
 use serde_json::{Value, json};
 
 const CLAIM: &str = r#"echo '{"type":"claim","ts":"t","issue":7,"claimed":true}'"#;
@@ -90,7 +90,7 @@ fn hand_back_calls(h: &Harness) -> Vec<String> {
 async fn a_claimed_task_fails_and_its_issue_is_handed_back() {
     let h = Harness::new();
     gh(&h);
-    let id = interrupted_task(&h, CLAIM, 1);
+    let id = interrupted_task(&h, CLAIM, 2);
     assert_eq!(hand_back_calls(&h), Vec::<String>::new());
 
     let r = authed(&h.start()).await;
@@ -98,11 +98,11 @@ async fn a_claimed_task_fails_and_its_issue_is_handed_back() {
 
     assert_eq!(task["status"], "failed");
     assert_eq!(task["reason"], "interrupted by daemon restart");
-    assert_eq!(types(&log), ["claim", "result", "log"]);
-    assert_eq!(log[1]["outcome"], "failed");
-    assert_eq!(log[1]["reason"], "interrupted by daemon restart");
+    assert_eq!(types(&log), ["version", "claim", "result", "log"]);
+    assert_eq!(log[2]["outcome"], "failed");
+    assert_eq!(log[2]["reason"], "interrupted by daemon restart");
     assert_eq!(
-        log[2]["text"],
+        log[3]["text"],
         "handed #7 back: unassigned, removed agent:working, added ready-for-human"
     );
     assert_eq!(
@@ -111,8 +111,8 @@ async fn a_claimed_task_fails_and_its_issue_is_handed_back() {
     );
     let comment = h.gh_calls().pop().unwrap();
     assert_eq!(
-        comment.last().unwrap(),
-        "Handed back: the Task failed.\n\nReason: interrupted by daemon restart"
+        *comment.last().unwrap(),
+        format!("{HARBOR_LOG}\n\nHanded back: the Task failed.\n\nReason: interrupted by daemon restart")
     );
 }
 
@@ -123,7 +123,7 @@ async fn a_claimed_task_that_failed_before_the_crash_is_handed_back_once() {
     // The Captain fails, then the daemon dies before the process exits (no hand-back yet).
     let failed =
         r#"echo '{"type":"result","ts":"t","outcome":"failed","reason":"usage limit hit","resets":"3pm (UTC)"}'"#;
-    let id = interrupted_task(&h, &format!("{CLAIM}\n{failed}"), 2);
+    let id = interrupted_task(&h, &format!("{CLAIM}\n{failed}"), 3);
     assert_eq!(hand_back_calls(&h), Vec::<String>::new());
 
     let d = h.start();
@@ -132,21 +132,26 @@ async fn a_claimed_task_that_failed_before_the_crash_is_handed_back_once() {
 
     assert_eq!(task["status"], "failed");
     assert_eq!(task["reason"], "usage limit hit");
-    assert_eq!(types(&log), ["claim", "result", "log"]);
+    assert_eq!(types(&log), ["version", "claim", "result", "log"]);
     assert_eq!(
         hand_back_calls(&h),
         ["pr list", "issue view", "issue edit", "issue comment"]
     );
     assert_eq!(
-        h.gh_calls().pop().unwrap().last().unwrap(),
-        "Handed back: the Task failed.\n\nReason: usage limit hit\nUsage limit resets 3pm (UTC)."
+        *h.gh_calls().pop().unwrap().last().unwrap(),
+        format!(
+            "{HARBOR_LOG}\n\nHanded back: the Task failed.\n\nReason: usage limit hit\nUsage limit resets 3pm (UTC)."
+        )
     );
 
     // Done once: a further restart hands nothing back.
     drop(r);
     drop(d);
     let r = authed(&h.start()).await;
-    assert_eq!(types(&after_restart(&r, id).await.1), ["claim", "result", "log"]);
+    assert_eq!(
+        types(&after_restart(&r, id).await.1),
+        ["version", "claim", "result", "log"]
+    );
     assert_eq!(hand_back_calls(&h).len(), 4);
 }
 
@@ -154,13 +159,13 @@ async fn a_claimed_task_that_failed_before_the_crash_is_handed_back_once() {
 async fn an_unclaimed_task_fails_without_touching_the_issue() {
     let h = Harness::new();
     gh(&h);
-    let id = interrupted_task(&h, r#"echo '{"type":"text","ts":"t","text":"hi"}'"#, 1);
+    let id = interrupted_task(&h, r#"echo '{"type":"text","ts":"t","text":"hi"}'"#, 2);
 
     let r = authed(&h.start()).await;
     let (task, log) = after_restart(&r, id).await;
 
     assert_eq!(task["status"], "failed");
-    assert_eq!(types(&log), ["text", "result"]);
+    assert_eq!(types(&log), ["version", "text", "result"]);
     assert_eq!(hand_back_calls(&h), Vec::<String>::new());
 }
 
@@ -179,7 +184,7 @@ async fn ended_tasks_stay_as_they_were_and_ids_are_not_reused() {
     let r = authed(&h.start()).await;
     let (task, log) = after_restart(&r, first).await;
     assert_eq!(task, ended);
-    assert_eq!(types(&log), ["result"]);
+    assert_eq!(types(&log), ["version", "result"]);
     let second = create(&r).await["id"].as_i64().unwrap();
     assert!(second > first, "{second} reused or went back from {first}");
 }

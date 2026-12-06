@@ -4,7 +4,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::PermissionsExt;
 
 use axum::http::StatusCode;
-use common::{Harness, authed, get};
+use common::{Harness, VERSION_LINE, authed, get};
 
 fn stderr(out: &std::process::Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
@@ -371,5 +371,5 @@ fn harness_fakes_record_and_replay() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(3));
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "x\n");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{VERSION_LINE}\nx\n"));
 }

@@ -82,10 +82,11 @@ async fn an_ended_task_replays_its_whole_log_then_end() {
     assert_eq!(
         log,
         [
-            json!({"seq": 1, "ts": "2026-01-01T00:00:01Z", "type": "claim", "issue": 7, "claimed": true}),
-            json!({"seq": 2, "ts": "2026-01-01T00:00:02Z", "type": "text", "text": "Looking"}),
-            json!({"seq": 3, "ts": "2026-01-01T00:00:03Z", "type": "toolCall", "name": "Bash", "args": "ls"}),
-            json!({"seq": 4, "ts": "2026-01-01T00:00:04Z", "type": "result", "outcome": "pr_opened",
+            json!({"seq": 1, "ts": "t", "type": "version", "protocol": 1}),
+            json!({"seq": 2, "ts": "2026-01-01T00:00:01Z", "type": "claim", "issue": 7, "claimed": true}),
+            json!({"seq": 3, "ts": "2026-01-01T00:00:02Z", "type": "text", "text": "Looking"}),
+            json!({"seq": 4, "ts": "2026-01-01T00:00:03Z", "type": "toolCall", "name": "Bash", "args": "ls"}),
+            json!({"seq": 5, "ts": "2026-01-01T00:00:04Z", "type": "result", "outcome": "pr_opened",
                    "pr": "https://github.com/acme/widgets/pull/8"}),
         ]
     );
@@ -98,8 +99,8 @@ async fn replay_resumes_after_last_event_id() {
     let id = finished_task(&r).await;
 
     let uri = format!("/api/tasks/{id}/events");
-    assert_eq!(seqs(&read_log(&mut sse_after(&r, &uri, "2").await).await), [3, 4]);
-    assert!(read_log(&mut sse_after(&r, &uri, "4").await).await.is_empty());
+    assert_eq!(seqs(&read_log(&mut sse_after(&r, &uri, "3").await).await), [4, 5]);
+    assert!(read_log(&mut sse_after(&r, &uri, "5").await).await.is_empty());
 }
 
 #[tokio::test]
@@ -127,7 +128,7 @@ async fn a_task_without_a_ts_gets_the_daemons_time() {
     let r = authed(&h.start()).await;
     let id = finished_task(&r).await;
     let log = read_log(&mut sse(&r, &format!("/api/tasks/{id}/events")).await).await;
-    let ts = log[0]["ts"].as_str().unwrap();
+    let ts = log[1]["ts"].as_str().unwrap();
     assert!(ts.starts_with("20") && ts.ends_with('Z'), "{ts}");
 }
 
@@ -143,7 +144,14 @@ async fn after_the_result_only_stderr_is_logged() {
     let id = finished_task(&r).await;
     // `end` waits for the process to exit, so this is the whole log.
     let log = read_log(&mut sse(&r, &format!("/api/tasks/{id}/events")).await).await;
-    assert_eq!(lines(&log), [line("result", ""), line("log", "removing container")]);
+    assert_eq!(
+        lines(&log),
+        [
+            line("version", ""),
+            line("result", ""),
+            line("log", "removing container")
+        ]
+    );
 }
 
 #[tokio::test]
@@ -163,9 +171,9 @@ async fn a_captain_that_cannot_be_spawned_logs_a_failed_result() {
 /// exactly once, in order: no gaps or duplicates between the replay and the live feed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn replay_and_live_events_join_without_gaps_or_duplicates() {
-    const N: i64 = 400;
+    const N: i64 = 400; // the version line, N - 2 text lines and the result
     let h = harness(&format!(
-        r#"i=1
+        r#"i=2
            while [ $i -lt {N} ]; do
              echo "{{\"type\":\"text\",\"ts\":\"t\",\"text\":\"$i\"}}"
              [ $((i % 20)) -eq 0 ] && sleep 0.01
@@ -218,6 +226,8 @@ async fn stderr_lines_are_logged_while_starting() {
     let r = authed(&h.start()).await;
     let id = finished_task(&r).await;
     let log = read_log(&mut sse(&r, &format!("/api/tasks/{id}/events")).await).await;
+    // stdout and stderr are separate pipes: the version line may land anywhere before the result.
+    let log: Vec<_> = log.into_iter().filter(|e| e["type"] != "version").collect();
     assert_eq!(
         lines(&log),
         [
@@ -241,14 +251,14 @@ async fn unparseable_stdout_is_logged_and_unknown_types_and_fields_are_kept() {
     assert_eq!(ended(&mut tasks).await["status"], "blocked");
     let log = read_log(&mut sse(&r, &format!("/api/tasks/{id}/events")).await).await;
     assert_eq!(
-        lines(&log)[..2],
+        lines(&log)[1..3],
         [line("log", "npm warn deprecated"), line("log", r#"{"no":"type"}"#)]
     );
     assert_eq!(
-        log[2..],
+        log[3..],
         [
-            json!({"seq": 3, "ts": "t", "type": "weather", "sky": "gray"}),
-            json!({"seq": 4, "ts": "t", "type": "result", "v": 9, "outcome": "blocked", "mood": "meh"}),
+            json!({"seq": 4, "ts": "t", "type": "weather", "sky": "gray"}),
+            json!({"seq": 5, "ts": "t", "type": "result", "v": 9, "outcome": "blocked", "mood": "meh"}),
         ]
     );
 }
@@ -265,10 +275,10 @@ async fn a_captain_that_exits_without_a_result_fails_and_its_log_says_so() {
     assert_eq!(task["status"], "failed");
     assert_eq!(task["reason"], "exited 3 without a result");
     let log = read_log(&mut sse(&r, &format!("/api/tasks/{id}/events")).await).await;
-    assert_eq!(log.len(), 2);
-    assert_eq!(log[1]["type"], "result");
-    assert_eq!(log[1]["outcome"], "failed");
-    assert_eq!(log[1]["reason"], "exited 3 without a result");
+    assert_eq!(log.len(), 3);
+    assert_eq!(log[2]["type"], "result");
+    assert_eq!(log[2]["outcome"], "failed");
+    assert_eq!(log[2]["reason"], "exited 3 without a result");
 }
 
 #[tokio::test]

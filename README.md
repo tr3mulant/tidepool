@@ -12,7 +12,7 @@ It has a Rust core, uses [Sandcastle](https://github.com/tr3mulant/sandcastle-fa
 - That user is in the **`docker` group** (`docker info` works without sudo).
 - **`node`** is on the daemon's `PATH`.
 - **`gh`** logged in for that user, ideally with a narrow token (see [GitHub access](#github-access)). Issues are created under your account.
-- A **sandcastle-factory** checkout at or after [`9f75fc6`](https://github.com/tr3mulant/sandcastle-factory/commit/9f75fc64a2ae8926085c4cdb30553f1e2d4b5965) (the merge of [tr3mulant/sandcastle-factory#56](https://github.com/tr3mulant/sandcastle-factory/pull/56), the `--events` mode), with `npm ci` run and its `.env` filled in. Earlier commits don't speak the protocol the daemon expects. Updating the factory is a manual step; do it while no Tasks run.
+- A **sandcastle-factory** checkout at or after [`d05f2e1`](https://github.com/tr3mulant/sandcastle-factory/commit/d05f2e1358c6d84c9caec58061855127992ee40c) ([Frontend Protocol v1](https://github.com/tr3mulant/sandcastle-factory/blob/main/docs/frontend-protocol.md), or later within major 1), with `npm ci` run and its `.env` filled in. A factory on another major is refused: each Task checks the factory's `version` line and fails, naming both majors. Updating the factory is a manual step; do it while no Tasks run. tidepool starts Captains with `tsx … src/main.ts`, not `npm run work`, on purpose: skipping `work.sh` keeps the factory from updating itself (possibly to a new major) while Tasks run.
 
 On start, `tidepoold` checks all of this: the factory dir, `<factory>/node_modules/.bin/tsx`, `<factory>/.env`, `node` on `PATH`, `gh auth status`, `docker info`. If anything fails, it exits non-zero and names what's missing.
 

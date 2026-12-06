@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{Harness, REPO, authed, send, sse};
+use common::{HARBOR_LOG, Harness, REPO, authed, send, sse};
 use serde_json::{Value, json};
 
 const CLAIM: &str = r#"echo '{"type":"claim","ts":"t","issue":7,"claimed":true}'"#;
@@ -119,7 +119,8 @@ const RELEASE: &[&str] = &[
 ];
 
 fn comment(body: &str) -> Vec<String> {
-    args(&["issue", "comment", "7", "--repo", REPO, "--body", body])
+    let body = format!("{HARBOR_LOG}\n\n{body}");
+    args(&["issue", "comment", "7", "--repo", REPO, "--body", &body])
 }
 
 /// The daemon's `log` lines.
@@ -170,6 +171,7 @@ async fn a_canceled_claimed_task_hands_its_issue_back() {
     s.next().await;
     // The claim is in the log before canceling.
     let mut e = sse(&r, &format!("/api/tasks/{}/events", task["id"])).await;
+    assert_eq!(e.next().await.data["type"], "version");
     assert_eq!(e.next().await.data["type"], "claim");
     let cancel = Request::post(format!("/api/tasks/{}/cancel", task["id"]))
         .body(Body::empty())
@@ -315,6 +317,7 @@ async fn a_live_viewer_sees_the_hand_back_line_before_end() {
     let r = authed(&h.start()).await;
     let (_, task) = create(&r).await;
     let mut s = sse(&r, &format!("/api/tasks/{}/events", task["id"])).await;
+    assert_eq!(s.next().await.data["type"], "version");
     assert_eq!(s.next().await.data["type"], "claim");
     std::fs::write(h.factory.join("go"), "").unwrap();
 
