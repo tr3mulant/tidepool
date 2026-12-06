@@ -72,6 +72,67 @@ fn allow_plaintext_binds_a_non_loopback_listen_and_serves() {
     assert!(res.starts_with("HTTP/1.0 "), "{res}");
 }
 
+/// The harness config plus `extra` TOML lines, loaded as the daemon would.
+fn config_with(h: &Harness, extra: &str) -> tidepool_core::Config {
+    let base = std::fs::read_to_string(&h.config).unwrap();
+    std::fs::write(&h.config, format!("{base}{extra}\n")).unwrap();
+    tidepool_core::Config::load(&h.config).unwrap()
+}
+
+#[test]
+fn listen_defaults_to_loopback_7323() {
+    let h = Harness::new();
+    let addr = tidepoold::listen_addr(None, false, &config_with(&h, "")).unwrap();
+    assert_eq!(addr.to_string(), "127.0.0.1:7323");
+}
+
+#[test]
+fn file_listen_is_accepted_with_file_allow_plaintext() {
+    let h = Harness::new();
+    let cfg = config_with(&h, "listen = \"0.0.0.0:7400\"\nallow_plaintext = true");
+    assert_eq!(
+        tidepoold::listen_addr(None, false, &cfg).unwrap().to_string(),
+        "0.0.0.0:7400"
+    );
+}
+
+#[test]
+fn file_listen_without_allow_plaintext_is_refused_naming_flag_and_key() {
+    let h = Harness::new();
+    config_with(&h, "listen = \"0.0.0.0:7400\"");
+    let out = h.run_bin(&[]);
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(
+        err.contains("--allow-plaintext") && err.contains("allow_plaintext = true"),
+        "{err}"
+    );
+    assert!(!h.data.exists(), "refused before touching the data dir");
+}
+
+#[test]
+fn flag_listen_overrides_file_listen() {
+    let h = Harness::new();
+    let cfg = config_with(&h, "listen = \"0.0.0.0:7400\"");
+    let addr = tidepoold::listen_addr(Some("127.0.0.1:7401"), false, &cfg).unwrap();
+    assert_eq!(addr.to_string(), "127.0.0.1:7401");
+
+    let h = Harness::new();
+    let cfg = config_with(&h, "listen = \"127.0.0.1:7400\"");
+    let err = tidepoold::listen_addr(Some("0.0.0.0:7401"), false, &cfg).unwrap_err();
+    assert!(err.to_string().contains("0.0.0.0:7401"), "{err}");
+}
+
+#[test]
+fn allow_plaintext_flag_overrides_file_false() {
+    let h = Harness::new();
+    let cfg = config_with(&h, "listen = \"0.0.0.0:7400\"\nallow_plaintext = false");
+    assert_eq!(
+        tidepoold::listen_addr(None, true, &cfg).unwrap().to_string(),
+        "0.0.0.0:7400"
+    );
+}
+
 const IFACES: [IpAddr; 5] = [
     IpAddr::V4(Ipv4Addr::LOCALHOST),
     IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5)),

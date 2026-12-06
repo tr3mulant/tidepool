@@ -272,19 +272,23 @@ async fn page(uri: Uri) -> Response {
     ([(header::CONTENT_TYPE, mime)], file.contents()).into_response()
 }
 
-/// Parses `--listen`: `ip` or `ip:port`. A non-loopback address needs `allow_plaintext`.
+/// The address to bind: `--listen` (`flag_listen`) over the config's `listen` over
+/// `127.0.0.1:7323`; plaintext allowed if either `--allow-plaintext` or the config's
+/// `allow_plaintext` says so. Takes `ip` or `ip:port` (a bare IP uses port 7323).
 ///
 /// # Errors
-/// `s` isn't an address, or isn't loopback and `allow_plaintext` is false.
-pub fn parse_listen(s: &str, allow_plaintext: bool) -> Result<SocketAddr> {
+/// The address doesn't parse, or isn't loopback and plaintext isn't allowed.
+pub fn listen_addr(flag_listen: Option<&str>, flag_allow_plaintext: bool, config: &Config) -> Result<SocketAddr> {
+    let s = flag_listen.or(config.listen.as_deref()).unwrap_or("127.0.0.1");
     let addr = match s.parse::<IpAddr>() {
         Ok(ip) => SocketAddr::new(ip, DEFAULT_PORT),
-        Err(_) => s.parse().with_context(|| format!("invalid address {s:?}"))?,
+        Err(_) => s.parse().with_context(|| format!("invalid listen address {s:?}"))?,
     };
-    if !allow_plaintext && !addr.ip().is_loopback() {
+    if !(flag_allow_plaintext || config.allow_plaintext) && !addr.ip().is_loopback() {
         bail!(
-            "{addr} is not a loopback address; pass --allow-plaintext to serve unencrypted HTTP to the network, \
-             or keep loopback and use an SSH tunnel or tailscale serve"
+            "{addr} is not a loopback address; pass --allow-plaintext (or set allow_plaintext = true in \
+             tidepool.toml) to serve unencrypted HTTP to the network, or keep loopback and use an SSH tunnel \
+             or tailscale serve"
         );
     }
     Ok(addr)

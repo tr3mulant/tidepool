@@ -45,11 +45,14 @@ The page is embedded in the binary: `target/release/tidepoold`.
 
 ## Configure
 
-`tidepool.toml` holds just the factory path and the Target Repos. It's read once at startup, so edits need a restart.
+`tidepool.toml` holds the factory path, the Target Repos and, optionally, where to listen. It's read once at startup, so edits need a restart. Unknown keys are an error.
 
 ```toml
 factory = "/home/you/src/sandcastle-factory"
 repos = ["you/widgets", "you/gadgets"]
+# Optional; same as the flags of the same name (see Run). Flags win.
+# listen = "0.0.0.0:7323"
+# allow_plaintext = true
 ```
 
 Each Target Repo needs a `ready-for-agent` label, or creating the issue fails and the page shows gh's error.
@@ -64,8 +67,10 @@ tidepoold [--config ./tidepool.toml] [--data ./.tidepool/] [--listen 127.0.0.1:7
 |---|---|---|
 | `--config` | `./tidepool.toml` | a missing file is an error |
 | `--data` | `./.tidepool/` | created `0700`; holds `tidepool.db`, `token`, `lock`. One daemon per data dir. |
-| `--listen` | `127.0.0.1:7323` | loopback only (`127.0.0.1`, `::1`, …) unless `--allow-plaintext`; a bare IP uses port 7323 |
-| `--allow-plaintext` | off | lets `--listen` take any address, e.g. `0.0.0.0:7323`; see [Remote access](#remote-access) |
+| `--listen` | `listen` in `tidepool.toml`, else `127.0.0.1:7323` | loopback only (`127.0.0.1`, `::1`, …) unless plaintext is allowed; a bare IP uses port 7323 |
+| `--allow-plaintext` | `allow_plaintext` in `tidepool.toml`, else off | lets the listen address be any address, e.g. `0.0.0.0:7323`; see [Remote access](#remote-access) |
+
+A flag overrides the file's key. `--allow-plaintext` turns plaintext on even if the file says `allow_plaintext = false`; there's no flag to turn it off, so to go back to loopback-only, remove the key (or pass a loopback `--listen`).
 
 Each time it starts, it prints a login URL with the setup token (`http://127.0.0.1:7323/login?token=…`), one per address that reaches the daemon (for `0.0.0.0` / `::`, each interface address plus loopback). Open it once per device. To log every device out, delete `<data>/token` and restart.
 
@@ -111,7 +116,14 @@ The daemon has no TLS and by default listens only on loopback. To reach it from 
 
   Then open `https://<machine>.<tailnet>.ts.net/login?token=…`. Any reverse proxy works too. Set `X-Forwarded-Proto: https` so the session cookie gets `Secure`.
 
-On a trusted home network you can skip both with `--allow-plaintext --listen 0.0.0.0:7323` and open one of the printed LAN URLs. Traffic is plain HTTP: anyone who sniffs the login URL or session cookie on that network can create issues as you and start Captains.
+On a trusted home network you can skip both with `--allow-plaintext --listen 0.0.0.0:7323`, or the same in `tidepool.toml` (handy for the systemd unit):
+
+```toml
+listen = "0.0.0.0:7323"
+allow_plaintext = true
+```
+
+and open one of the printed LAN URLs. A non-loopback address without plaintext allowed, from either place, is refused at startup. Traffic is plain HTTP: anyone who sniffs the login URL or session cookie on that network can create issues as you and start Captains.
 
 ## License
 

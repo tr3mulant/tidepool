@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::Parser;
 use nix::ifaddrs::getifaddrs;
-use tidepoold::{Daemon, Options, parse_listen, startup_lines};
+use tidepool_core::Config;
+use tidepoold::{Daemon, Options, listen_addr, startup_lines};
 use tokio::signal::unix::{SignalKind, signal};
 
 #[derive(Parser)]
@@ -16,10 +17,11 @@ struct Cli {
     /// Data dir (created 0700)
     #[arg(long, default_value = "./.tidepool/")]
     data: PathBuf,
-    /// Address to listen on: ip or ip:port (loopback unless --allow-plaintext)
-    #[arg(long, default_value = "127.0.0.1")]
-    listen: String,
-    /// Allow a non-loopback --listen: unencrypted HTTP reachable from the network
+    /// Address to listen on: ip or ip:port, loopback unless plaintext is allowed
+    /// [default: `listen` in tidepool.toml, else 127.0.0.1:7323]
+    #[arg(long)]
+    listen: Option<String>,
+    /// Allow a non-loopback listen address: unencrypted HTTP reachable from the network
     #[arg(long)]
     allow_plaintext: bool,
 }
@@ -27,7 +29,8 @@ struct Cli {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let listen = parse_listen(&cli.listen, cli.allow_plaintext)?;
+    // Checked before Daemon::start so a refused address touches nothing; start() reads the file again.
+    let listen = listen_addr(cli.listen.as_deref(), cli.allow_plaintext, &Config::load(&cli.config)?)?;
     let daemon = Daemon::start(Options {
         config: cli.config,
         data: cli.data,

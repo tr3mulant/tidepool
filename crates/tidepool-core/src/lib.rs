@@ -42,6 +42,11 @@ pub struct Config {
     pub factory: PathBuf,
     /// Target Repos, as `owner/repo`.
     pub repos: Vec<String>,
+    /// Address to listen on, as `--listen` takes it. `--listen` overrides it.
+    pub listen: Option<String>,
+    /// Allow a non-loopback `listen`. `--allow-plaintext` turns it on regardless.
+    #[serde(default)]
+    pub allow_plaintext: bool,
 }
 
 impl Config {
