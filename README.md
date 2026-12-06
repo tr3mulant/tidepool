@@ -12,7 +12,7 @@ It has a Rust core, uses [Sandcastle](https://github.com/tr3mulant/sandcastle-fa
 - That user is in the **`docker` group** (`docker info` works without sudo).
 - **`node`** is on the daemon's `PATH`.
 - **`gh auth login`** done for that user. Issues are created under your account.
-- A **sandcastle-factory** checkout at or after the merge of [tr3mulant/sandcastle-factory#56](https://github.com/tr3mulant/sandcastle-factory/pull/56) (the `--events` mode), with `npm ci` run and its `.env` filled in. Earlier commits don't speak the protocol the daemon expects. Updating the factory is a manual step; do it while no Tasks run.
+- A **sandcastle-factory** checkout at or after [`9f75fc6`](https://github.com/tr3mulant/sandcastle-factory/commit/9f75fc64a2ae8926085c4cdb30553f1e2d4b5965) (the merge of [tr3mulant/sandcastle-factory#56](https://github.com/tr3mulant/sandcastle-factory/pull/56), the `--events` mode), with `npm ci` run and its `.env` filled in. Earlier commits don't speak the protocol the daemon expects. Updating the factory is a manual step; do it while no Tasks run.
 
 On start, `tidepoold` checks all of this: the factory dir, `<factory>/node_modules/.bin/tsx`, `<factory>/.env`, `node` on `PATH`, `gh auth status`, `docker info`. If anything fails, it exits non-zero and names what's missing.
 
