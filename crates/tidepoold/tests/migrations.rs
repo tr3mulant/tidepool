@@ -5,13 +5,14 @@ mod common;
 use common::{Harness, authed, sse};
 use tidepool_core::Store;
 
-/// A data dir from before the `cancelled` → `canceled` rename (schema version 2)
-/// shows its cancelled Task, and that Task's `result`, as `canceled`.
+/// A data dir from before the canceled status took its American spelling
+/// (schema version 2) shows its canceled Task, and that Task's `result`, as `canceled`.
 #[tokio::test]
-async fn a_cancelled_task_from_an_older_data_dir_opens_as_canceled() {
+async fn a_task_canceled_under_the_british_spelling_opens_as_canceled() {
     let h = Harness::new();
     std::fs::create_dir_all(&h.data).unwrap();
     let db = h.data.join("tidepool.db");
+    // Current schema, rewound to version 2 so the spelling migration reruns over the rows below.
     drop(Store::open(&db).unwrap());
     let conn = rusqlite::Connection::open(&db).unwrap();
     conn.execute_batch(

@@ -41,7 +41,7 @@ const MIGRATIONS: &[&str] = &[
 ",
     // A claimed Task that failed or was canceled still owes its issue a hand-back.
     "ALTER TABLE tasks ADD COLUMN hand_back_pending INTEGER NOT NULL DEFAULT 0;",
-    // `cancelled` → `canceled` (American English). Old `reason` text stays as history.
+    // The canceled status, from its British spelling to American. Old `reason` text stays as history.
     "
     UPDATE tasks SET status = 'canceled' WHERE status = 'cancelled';
     UPDATE events SET payload = json_set(payload, '$.outcome', 'canceled')
