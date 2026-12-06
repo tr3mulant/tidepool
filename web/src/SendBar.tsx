@@ -58,23 +58,26 @@ export function SendBar({
 
   return (
     <div className="send-bar">
-      <div className="send-row">
-        <select value={repo} onChange={(e) => setRepo(e.target.value)} aria-label="Target Repo">
-          {repos.map((r) => (
-            <option key={r}>{r}</option>
-          ))}
-        </select>
+      <div className="composer">
         <textarea
           value={message}
           onChange={(e) => setMessage(e.target.value)}
           onKeyDown={onKeyDown}
           placeholder="Title on the first line, then details"
           aria-label="Message"
-          rows={1}
+          rows={3}
         />
-        <button onClick={send} disabled={sending || !repo}>
-          Send
-        </button>
+        <div className="composer-actions">
+          <select value={repo} onChange={(e) => setRepo(e.target.value)} aria-label="Target Repo">
+            {repos.map((r) => (
+              <option key={r}>{r}</option>
+            ))}
+          </select>
+          <span className="hint">Ctrl+Enter to send</span>
+          <button onClick={send} disabled={sending || !repo}>
+            Send
+          </button>
+        </div>
       </div>
       {error && (
         <p className="error" role="alert">
