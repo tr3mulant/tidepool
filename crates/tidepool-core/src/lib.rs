@@ -47,6 +47,8 @@ pub struct Config {
     /// Allow a non-loopback `listen`. `--allow-plaintext` turns it on regardless.
     #[serde(default)]
     pub allow_plaintext: bool,
+    /// Base URL a browser reaches the daemon at, for the printed login link. `--url` overrides it.
+    pub url: Option<String>,
 }
 
 impl Config {

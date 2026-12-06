@@ -294,34 +294,67 @@ pub fn listen_addr(flag_listen: Option<&str>, flag_allow_plaintext: bool, config
     Ok(addr)
 }
 
-/// What `tidepoold` prints once bound to `bound`: the listen line, a login URL per address that
-/// reaches it, and a plaintext warning unless it's loopback-only. `interfaces` are the host's
-/// addresses; they only matter for an unspecified bind (`0.0.0.0` / `::`).
+/// The base URL for the printed login link: `--url` (`flag_url`) over the config's `url`, without
+/// a trailing `/`. `None` means print one link per bound address.
+///
+/// # Errors
+/// The URL isn't `http://` or `https://`.
+pub fn public_url(flag_url: Option<&str>, config: &Config) -> Result<Option<String>> {
+    let Some(url) = flag_url.or(config.url.as_deref()) else {
+        return Ok(None);
+    };
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        bail!("url {url:?} must start with http:// or https:// (--url, or url in tidepool.toml)");
+    }
+    Ok(Some(url.trim_end_matches('/').to_owned()))
+}
+
+/// Interfaces that only exist on this host (container and VM bridges); their addresses mean
+/// something else on any other machine.
+fn is_virtual_bridge(name: &str) -> bool {
+    ["docker", "br-", "veth", "virbr"].iter().any(|p| name.starts_with(p))
+}
+
+/// What `tidepoold` prints once bound to `bound`: the listen line, the login link(s), and a
+/// plaintext warning unless it's loopback-only. With `url`, one link from it; otherwise one per
+/// address that reaches the daemon. `interfaces` are the host's `(name, address)` pairs; they only
+/// matter for an unspecified bind (`0.0.0.0` / `::`).
 #[must_use]
-pub fn startup_lines(bound: SocketAddr, interfaces: &[IpAddr], token: &str) -> Vec<String> {
-    let ips: Vec<IpAddr> = match bound.ip() {
-        IpAddr::V4(ip) if ip.is_unspecified() => interfaces
+pub fn startup_lines(
+    bound: SocketAddr,
+    url: Option<&str>,
+    interfaces: &[(String, IpAddr)],
+    token: &str,
+) -> Vec<String> {
+    let routable = || {
+        interfaces
             .iter()
-            .filter(|i| i.is_ipv4() && !i.is_loopback())
-            .copied()
+            .filter(|(name, ip)| !is_virtual_bridge(name) && !ip.is_loopback())
+            .map(|(_, ip)| *ip)
+    };
+    let ips: Vec<IpAddr> = match bound.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => routable()
+            .filter(IpAddr::is_ipv4)
             .chain([IpAddr::from(std::net::Ipv4Addr::LOCALHOST)])
             .collect(),
         // Linux binds `::` dual-stack, so IPv4 addresses reach it too. Link-local IPv6 needs a
         // zone id a browser URL can't carry, so it's skipped.
-        IpAddr::V6(ip) if ip.is_unspecified() => interfaces
-            .iter()
-            .filter(|i| !i.is_loopback() && !matches!(i, IpAddr::V6(v6) if v6.is_unicast_link_local()))
-            .copied()
+        IpAddr::V6(ip) if ip.is_unspecified() => routable()
+            .filter(|i| !matches!(i, IpAddr::V6(v6) if v6.is_unicast_link_local()))
             .chain([IpAddr::from(std::net::Ipv6Addr::LOCALHOST)])
             .collect(),
         ip => vec![ip],
     };
     let mut lines = vec![format!("tidepoold listening on http://{bound}/")];
-    for ip in &ips {
-        lines.push(format!(
-            "log in: http://{}/login?token={token}",
-            SocketAddr::new(*ip, bound.port())
-        ));
+    let bases: Vec<String> = match url {
+        Some(url) => vec![url.to_owned()],
+        None => ips
+            .iter()
+            .map(|ip| format!("http://{}", SocketAddr::new(*ip, bound.port())))
+            .collect(),
+    };
+    for base in bases {
+        lines.push(format!("log in: {base}/login?token={token}"));
     }
     if !bound.ip().is_loopback() {
         lines.push(

@@ -51,6 +51,7 @@ The page is embedded in the binary: `target/release/tidepoold`.
 factory = "/home/you/src/sandcastle-factory"
 repos = ["you/widgets", "you/gadgets"]
 # Optional; same as the flags of the same name (see Run). Flags win.
+# url = "https://agent.tail1234.ts.net"   # where your browser reaches it; see Where to run it
 # listen = "0.0.0.0:7323"
 # allow_plaintext = true
 ```
@@ -60,7 +61,7 @@ Each Target Repo needs a `ready-for-agent` label, or creating the issue fails an
 ## Run
 
 ```sh
-tidepoold [--config ./tidepool.toml] [--data ./.tidepool/] [--listen 127.0.0.1:7323] [--allow-plaintext]
+tidepoold [--config ./tidepool.toml] [--data ./.tidepool/] [--listen 127.0.0.1:7323] [--allow-plaintext] [--url URL]
 ```
 
 | Flag | Default | |
@@ -68,11 +69,12 @@ tidepoold [--config ./tidepool.toml] [--data ./.tidepool/] [--listen 127.0.0.1:7
 | `--config` | `./tidepool.toml` | a missing file is an error |
 | `--data` | `./.tidepool/` | created `0700`; holds `tidepool.db`, `token`, `lock`. One daemon per data dir. |
 | `--listen` | `listen` in `tidepool.toml`, else `127.0.0.1:7323` | loopback only (`127.0.0.1`, `::1`, …) unless plaintext is allowed; a bare IP uses port 7323 |
-| `--allow-plaintext` | `allow_plaintext` in `tidepool.toml`, else off | lets the listen address be any address, e.g. `0.0.0.0:7323`; see [Remote access](#remote-access) |
+| `--allow-plaintext` | `allow_plaintext` in `tidepool.toml`, else off | lets the listen address be any address, e.g. `0.0.0.0:7323`; see [Where to run it](#where-to-run-it) |
+| `--url` | `url` in `tidepool.toml`, else none | base URL your browser reaches the daemon at (`http://` or `https://`); the printed login link is built from it |
 
 A flag overrides the file's key. `--allow-plaintext` turns plaintext on even if the file says `allow_plaintext = false`; there's no flag to turn it off, so to go back to loopback-only, remove the key (or pass a loopback `--listen`).
 
-Each time it starts, it prints a login URL with the setup token (`http://127.0.0.1:7323/login?token=…`), one per address that reaches the daemon (for `0.0.0.0` / `::`, each interface address plus loopback). Open it once per device. To log every device out, delete `<data>/token` and restart.
+Each time it starts, it prints a login link with the setup token: from `url` if set, otherwise one per address that reaches the daemon (`http://127.0.0.1:7323/login?token=…`; for `0.0.0.0` / `::`, each interface address except container/VM bridges, plus loopback). Open it once per device. To log every device out, delete `<data>/token` and restart.
 
 ### systemd user unit
 
@@ -103,27 +105,55 @@ loginctl enable-linger "$USER"   # keep it running while you're logged out
 journalctl --user -u tidepoold   # the login URL is printed here
 ```
 
-### Remote access
+## Where to run it
 
-The daemon has no TLS and by default listens only on loopback. To reach it from another device, use an encrypted path:
+The daemon has no TLS and by default listens only on loopback. Three setups are supported:
 
-- SSH tunnel, from the other machine: `ssh -N -L 7323:127.0.0.1:7323 <host>`, then open the printed `http://127.0.0.1:7323/login?token=…` there.
-- [`tailscale serve`](https://tailscale.com/kb/1312/serve) on the daemon's machine:
+### 1. On the machine you browse from
 
-  ```sh
-  tailscale serve --bg http://localhost:7323
-  ```
+Defaults. Click the printed link.
 
-  Then open `https://<machine>.<tailnet>.ts.net/login?token=…`. Any reverse proxy works too. Set `X-Forwarded-Proto: https` so the session cookie gets `Secure`.
+### 2. On a remote machine, over SSH
 
-On a trusted home network you can skip both with `--allow-plaintext --listen 0.0.0.0:7323`, or the same in `tidepool.toml` (handy for the systemd unit):
+Forward the port in `~/.ssh/config` on the machine you browse from:
+
+```
+Host tidepool-box
+  HostName 192.168.30.156
+  User ubuntu
+  LocalForward 7323 127.0.0.1:7323
+```
+
+`ssh tidepool-box`, run `tidepoold` there, and click the printed `http://127.0.0.1:7323/login?token=…` link on your machine: the tunnel makes it the same address. (One-off: `ssh -N -L 7323:127.0.0.1:7323 <host>`.)
+
+### 3. On a remote machine, over Tailscale
+
+No SSH config, no router rules, works the same for a home VM or a VPS, and gives a browser-trusted HTTPS URL. With [Tailscale](https://tailscale.com) on both machines, on the daemon's machine:
+
+```sh
+tailscale serve --bg http://127.0.0.1:7323
+```
+
+and in its `tidepool.toml`, the URL `tailscale serve` printed, so the login link points there:
+
+```toml
+url = "https://<machine>.<tailnet>.ts.net"
+```
+
+Any HTTPS reverse proxy works the same way: set `url` to its address. Have it send `X-Forwarded-Proto: https` so the session cookie gets `Secure`.
+
+Docker isn't supported in the alpha.
+
+### Plaintext on a trusted LAN
+
+To skip the tunnel on a network you trust, allow plaintext:
 
 ```toml
 listen = "0.0.0.0:7323"
 allow_plaintext = true
 ```
 
-and open one of the printed LAN URLs. A non-loopback address without plaintext allowed, from either place, is refused at startup. Traffic is plain HTTP: anyone who sniffs the login URL or session cookie on that network can create issues as you and start Captains.
+and open one of the printed LAN links. A non-loopback address without plaintext allowed is refused at startup. Traffic is plain HTTP: anyone who sniffs the login link or session cookie on that network can create issues as you and start Captains. Firewalls between subnets often drop the port; SSH or Tailscale avoid that.
 
 ## License
 

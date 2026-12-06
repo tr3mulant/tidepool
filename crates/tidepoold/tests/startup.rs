@@ -133,17 +133,26 @@ fn allow_plaintext_flag_overrides_file_false() {
     );
 }
 
-const IFACES: [IpAddr; 5] = [
-    IpAddr::V4(Ipv4Addr::LOCALHOST),
-    IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5)),
-    IpAddr::V6(Ipv6Addr::LOCALHOST),
-    IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 5)),
-    IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 5)),
-];
+fn ifaces() -> Vec<(String, IpAddr)> {
+    [
+        ("lo", IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        ("eth0", IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5))),
+        ("docker0", IpAddr::V4(Ipv4Addr::new(172, 17, 0, 1))),
+        ("br-1a2b", IpAddr::V4(Ipv4Addr::new(172, 18, 0, 1))),
+        ("virbr0", IpAddr::V4(Ipv4Addr::new(192, 168, 122, 1))),
+        ("lo", IpAddr::V6(Ipv6Addr::LOCALHOST)),
+        ("eth0", IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 5))),
+        ("eth0", IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 5))),
+        ("veth9", IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 9))),
+    ]
+    .into_iter()
+    .map(|(n, ip)| (n.to_owned(), ip))
+    .collect()
+}
 
 #[test]
 fn loopback_listen_prints_one_login_url_and_no_warning() {
-    let lines = tidepoold::startup_lines("127.0.0.1:7323".parse().unwrap(), &IFACES, "tok");
+    let lines = tidepoold::startup_lines("127.0.0.1:7323".parse().unwrap(), None, &ifaces(), "tok");
     assert_eq!(
         lines,
         [
@@ -154,8 +163,8 @@ fn loopback_listen_prints_one_login_url_and_no_warning() {
 }
 
 #[test]
-fn unspecified_ipv4_listen_prints_each_ipv4_interface_plus_loopback_and_warns() {
-    let lines = tidepoold::startup_lines("0.0.0.0:7323".parse().unwrap(), &IFACES, "tok");
+fn unspecified_ipv4_listen_prints_each_ipv4_interface_but_bridges_plus_loopback_and_warns() {
+    let lines = tidepoold::startup_lines("0.0.0.0:7323".parse().unwrap(), None, &ifaces(), "tok");
     assert_eq!(lines[0], "tidepoold listening on http://0.0.0.0:7323/");
     assert_eq!(
         lines[1..3],
@@ -170,7 +179,7 @@ fn unspecified_ipv4_listen_prints_each_ipv4_interface_plus_loopback_and_warns() 
 
 #[test]
 fn unspecified_ipv6_listen_prints_every_routable_interface_plus_loopback() {
-    let lines = tidepoold::startup_lines("[::]:7323".parse().unwrap(), &IFACES, "tok");
+    let lines = tidepoold::startup_lines("[::]:7323".parse().unwrap(), None, &ifaces(), "tok");
     assert_eq!(
         lines[1..4],
         [
@@ -182,16 +191,54 @@ fn unspecified_ipv6_listen_prints_every_routable_interface_plus_loopback() {
     assert_eq!(
         lines.len(),
         5,
-        "link-local fe80:: needs a zone id, so it's skipped: {lines:?}"
+        "link-local fe80:: needs a zone id, and bridges mean nothing elsewhere: {lines:?}"
     );
 }
 
 #[test]
 fn specific_non_loopback_listen_prints_that_address_and_warns() {
-    let lines = tidepoold::startup_lines("192.168.1.5:80".parse().unwrap(), &IFACES, "tok");
+    let lines = tidepoold::startup_lines("192.168.1.5:80".parse().unwrap(), None, &ifaces(), "tok");
     assert_eq!(lines[1], "log in: http://192.168.1.5:80/login?token=tok");
     assert_eq!(lines.len(), 3);
     assert!(lines[2].starts_with("warning: plaintext"), "{}", lines[2]);
+}
+
+#[test]
+fn url_prints_exactly_one_login_link_from_it() {
+    let h = Harness::new();
+    let cfg = config_with(&h, "url = \"https://agent.tail1234.ts.net/\"");
+    let url = tidepoold::public_url(None, &cfg).unwrap();
+    let lines = tidepoold::startup_lines("127.0.0.1:7323".parse().unwrap(), url.as_deref(), &ifaces(), "tok");
+    assert_eq!(
+        lines,
+        [
+            "tidepoold listening on http://127.0.0.1:7323/",
+            "log in: https://agent.tail1234.ts.net/login?token=tok"
+        ]
+    );
+}
+
+#[test]
+fn url_flag_overrides_the_file() {
+    let h = Harness::new();
+    let cfg = config_with(&h, "url = \"https://file.example\"");
+    assert_eq!(
+        tidepoold::public_url(Some("http://flag.example:8080"), &cfg)
+            .unwrap()
+            .as_deref(),
+        Some("http://flag.example:8080")
+    );
+}
+
+#[test]
+fn non_http_url_is_refused_naming_the_key() {
+    let h = Harness::new();
+    config_with(&h, "url = \"agent.tail1234.ts.net\"");
+    let out = h.run_bin(&[]);
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains("url") && err.contains("https://"), "{err}");
+    assert!(!h.data.exists(), "refused before touching the data dir");
 }
 
 #[test]
