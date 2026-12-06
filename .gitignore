@@ -6,4 +6,4 @@ dist/
 *.db-*
 .DS_Store
 .env
-.env.*
+.env.*/.tidepool/
