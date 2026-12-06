@@ -272,17 +272,59 @@ async fn page(uri: Uri) -> Response {
     ([(header::CONTENT_TYPE, mime)], file.contents()).into_response()
 }
 
-/// Parses `--listen`: `ip` or `ip:port`, loopback only.
+/// Parses `--listen`: `ip` or `ip:port`. A non-loopback address needs `allow_plaintext`.
 ///
 /// # Errors
-/// `s` isn't an address, or isn't loopback.
-pub fn parse_listen(s: &str) -> Result<SocketAddr> {
+/// `s` isn't an address, or isn't loopback and `allow_plaintext` is false.
+pub fn parse_listen(s: &str, allow_plaintext: bool) -> Result<SocketAddr> {
     let addr = match s.parse::<IpAddr>() {
         Ok(ip) => SocketAddr::new(ip, DEFAULT_PORT),
         Err(_) => s.parse().with_context(|| format!("invalid address {s:?}"))?,
     };
-    if !addr.ip().is_loopback() {
-        bail!("{addr} is not a loopback address; use tailscale serve or a reverse proxy for remote access");
+    if !allow_plaintext && !addr.ip().is_loopback() {
+        bail!(
+            "{addr} is not a loopback address; pass --allow-plaintext to serve unencrypted HTTP to the network, \
+             or keep loopback and use an SSH tunnel or tailscale serve"
+        );
     }
     Ok(addr)
+}
+
+/// What `tidepoold` prints once bound to `bound`: the listen line, a login URL per address that
+/// reaches it, and a plaintext warning unless it's loopback-only. `interfaces` are the host's
+/// addresses; they only matter for an unspecified bind (`0.0.0.0` / `::`).
+#[must_use]
+pub fn startup_lines(bound: SocketAddr, interfaces: &[IpAddr], token: &str) -> Vec<String> {
+    let ips: Vec<IpAddr> = match bound.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => interfaces
+            .iter()
+            .filter(|i| i.is_ipv4() && !i.is_loopback())
+            .copied()
+            .chain([IpAddr::from(std::net::Ipv4Addr::LOCALHOST)])
+            .collect(),
+        // Linux binds `::` dual-stack, so IPv4 addresses reach it too. Link-local IPv6 needs a
+        // zone id a browser URL can't carry, so it's skipped.
+        IpAddr::V6(ip) if ip.is_unspecified() => interfaces
+            .iter()
+            .filter(|i| !i.is_loopback() && !matches!(i, IpAddr::V6(v6) if v6.is_unicast_link_local()))
+            .copied()
+            .chain([IpAddr::from(std::net::Ipv6Addr::LOCALHOST)])
+            .collect(),
+        ip => vec![ip],
+    };
+    let mut lines = vec![format!("tidepoold listening on http://{bound}/")];
+    for ip in &ips {
+        lines.push(format!(
+            "log in: http://{}/login?token={token}",
+            SocketAddr::new(*ip, bound.port())
+        ));
+    }
+    if !bound.ip().is_loopback() {
+        lines.push(
+            "warning: plaintext HTTP reachable from the network; anyone who sniffs the login URL or cookie \
+             can act as you"
+                .to_owned(),
+        );
+    }
+    lines
 }

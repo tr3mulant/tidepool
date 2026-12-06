@@ -1,9 +1,10 @@
-use std::net::SocketAddr;
+use std::net::IpAddr;
 use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-use tidepoold::{Daemon, Options, parse_listen};
+use nix::ifaddrs::getifaddrs;
+use tidepoold::{Daemon, Options, parse_listen, startup_lines};
 use tokio::signal::unix::{SignalKind, signal};
 
 #[derive(Parser)]
@@ -15,24 +16,35 @@ struct Cli {
     /// Data dir (created 0700)
     #[arg(long, default_value = "./.tidepool/")]
     data: PathBuf,
-    /// Loopback address to listen on: ip or ip:port
-    #[arg(long, default_value = "127.0.0.1", value_parser = parse_listen)]
-    listen: SocketAddr,
+    /// Address to listen on: ip or ip:port (loopback unless --allow-plaintext)
+    #[arg(long, default_value = "127.0.0.1")]
+    listen: String,
+    /// Allow a non-loopback --listen: unencrypted HTTP reachable from the network
+    #[arg(long)]
+    allow_plaintext: bool,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let listen = parse_listen(&cli.listen, cli.allow_plaintext)?;
     let daemon = Daemon::start(Options {
         config: cli.config,
         data: cli.data,
         path: None,
         cancel_grace: std::time::Duration::from_secs(30),
     })?;
-    let listener = tokio::net::TcpListener::bind(cli.listen).await?;
-    let addr = listener.local_addr()?;
-    println!("tidepoold listening on http://{addr}/");
-    println!("log in: http://{addr}/login?token={}", daemon.token);
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    let interfaces: Vec<IpAddr> = getifaddrs()?
+        .filter_map(|i| i.address)
+        .filter_map(|a| {
+            (a.as_sockaddr_in().map(|v4| IpAddr::V4(v4.ip())))
+                .or_else(|| a.as_sockaddr_in6().map(|v6| IpAddr::V6(v6.ip())))
+        })
+        .collect();
+    for line in startup_lines(listener.local_addr()?, &interfaces, &daemon.token) {
+        println!("{line}");
+    }
     let mut term = signal(SignalKind::terminate())?;
     tokio::select! {
         r = axum::serve(listener, daemon.router()) => r?,

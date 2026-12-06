@@ -1,5 +1,6 @@
 mod common;
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::PermissionsExt;
 
 use axum::http::StatusCode;
@@ -33,8 +34,103 @@ fn non_loopback_listen_is_refused() {
     for addr in ["0.0.0.0:7323", "192.168.1.5", "[::]:7323"] {
         let out = h.run_bin(&["--listen", addr]);
         assert!(!out.status.success(), "{addr} accepted");
-        assert!(stderr(&out).contains("loopback"), "{}", stderr(&out));
+        assert!(stderr(&out).contains("--allow-plaintext"), "{}", stderr(&out));
     }
+}
+
+#[test]
+fn allow_plaintext_binds_a_non_loopback_listen_and_serves() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::{Command, Stdio};
+    let h = Harness::new();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tidepoold"))
+        .arg("--config")
+        .arg(&h.config)
+        .arg("--data")
+        .arg(&h.data)
+        .args(["--listen", "0.0.0.0:0", "--allow-plaintext"])
+        .env("PATH", h.path())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let lines: Vec<String> = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map(Result::unwrap)
+        .take_while(|l| !l.starts_with("warning:"))
+        .collect();
+    let url = lines
+        .iter()
+        .find(|l| l.contains("http://127.0.0.1:"))
+        .expect("no loopback login URL");
+    let host = url.split("http://").nth(1).unwrap().split('/').next().unwrap();
+    let mut conn = std::net::TcpStream::connect(host).unwrap();
+    write!(conn, "GET / HTTP/1.0\r\n\r\n").unwrap();
+    let mut res = String::new();
+    conn.read_to_string(&mut res).unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(res.starts_with("HTTP/1.0 "), "{res}");
+}
+
+const IFACES: [IpAddr; 5] = [
+    IpAddr::V4(Ipv4Addr::LOCALHOST),
+    IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5)),
+    IpAddr::V6(Ipv6Addr::LOCALHOST),
+    IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 5)),
+    IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 5)),
+];
+
+#[test]
+fn loopback_listen_prints_one_login_url_and_no_warning() {
+    let lines = tidepoold::startup_lines("127.0.0.1:7323".parse().unwrap(), &IFACES, "tok");
+    assert_eq!(
+        lines,
+        [
+            "tidepoold listening on http://127.0.0.1:7323/",
+            "log in: http://127.0.0.1:7323/login?token=tok"
+        ]
+    );
+}
+
+#[test]
+fn unspecified_ipv4_listen_prints_each_ipv4_interface_plus_loopback_and_warns() {
+    let lines = tidepoold::startup_lines("0.0.0.0:7323".parse().unwrap(), &IFACES, "tok");
+    assert_eq!(lines[0], "tidepoold listening on http://0.0.0.0:7323/");
+    assert_eq!(
+        lines[1..3],
+        [
+            "log in: http://192.168.1.5:7323/login?token=tok",
+            "log in: http://127.0.0.1:7323/login?token=tok"
+        ]
+    );
+    assert_eq!(lines.len(), 4);
+    assert!(lines[3].starts_with("warning: plaintext"), "{}", lines[3]);
+}
+
+#[test]
+fn unspecified_ipv6_listen_prints_every_routable_interface_plus_loopback() {
+    let lines = tidepoold::startup_lines("[::]:7323".parse().unwrap(), &IFACES, "tok");
+    assert_eq!(
+        lines[1..4],
+        [
+            "log in: http://192.168.1.5:7323/login?token=tok",
+            "log in: http://[fd00::5]:7323/login?token=tok",
+            "log in: http://[::1]:7323/login?token=tok",
+        ]
+    );
+    assert_eq!(
+        lines.len(),
+        5,
+        "link-local fe80:: needs a zone id, so it's skipped: {lines:?}"
+    );
+}
+
+#[test]
+fn specific_non_loopback_listen_prints_that_address_and_warns() {
+    let lines = tidepoold::startup_lines("192.168.1.5:80".parse().unwrap(), &IFACES, "tok");
+    assert_eq!(lines[1], "log in: http://192.168.1.5:80/login?token=tok");
+    assert_eq!(lines.len(), 3);
+    assert!(lines[2].starts_with("warning: plaintext"), "{}", lines[2]);
 }
 
 #[test]

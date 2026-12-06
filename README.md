@@ -57,16 +57,17 @@ Each Target Repo needs a `ready-for-agent` label, or creating the issue fails an
 ## Run
 
 ```sh
-tidepoold [--config ./tidepool.toml] [--data ./.tidepool/] [--listen 127.0.0.1:7323]
+tidepoold [--config ./tidepool.toml] [--data ./.tidepool/] [--listen 127.0.0.1:7323] [--allow-plaintext]
 ```
 
 | Flag | Default | |
 |---|---|---|
 | `--config` | `./tidepool.toml` | a missing file is an error |
 | `--data` | `./.tidepool/` | created `0700`; holds `tidepool.db`, `token`, `lock`. One daemon per data dir. |
-| `--listen` | `127.0.0.1:7323` | loopback only (`127.0.0.1`, `::1`, …); a bare IP uses port 7323 |
+| `--listen` | `127.0.0.1:7323` | loopback only (`127.0.0.1`, `::1`, …) unless `--allow-plaintext`; a bare IP uses port 7323 |
+| `--allow-plaintext` | off | lets `--listen` take any address, e.g. `0.0.0.0:7323`; see [Remote access](#remote-access) |
 
-Each time it starts, it prints a login URL with the setup token (`http://127.0.0.1:7323/login?token=…`). Open it once per device. To log every device out, delete `<data>/token` and restart.
+Each time it starts, it prints a login URL with the setup token (`http://127.0.0.1:7323/login?token=…`), one per address that reaches the daemon (for `0.0.0.0` / `::`, each interface address plus loopback). Open it once per device. To log every device out, delete `<data>/token` and restart.
 
 ### systemd user unit
 
@@ -99,13 +100,18 @@ journalctl --user -u tidepoold   # the login URL is printed here
 
 ### Remote access
 
-The daemon only listens on loopback and has no TLS. To reach it from another device (a phone, say), put it behind [`tailscale serve`](https://tailscale.com/kb/1312/serve):
+The daemon has no TLS and by default listens only on loopback. To reach it from another device, use an encrypted path:
 
-```sh
-tailscale serve --bg http://localhost:7323
-```
+- SSH tunnel, from the other machine: `ssh -N -L 7323:127.0.0.1:7323 <host>`, then open the printed `http://127.0.0.1:7323/login?token=…` there.
+- [`tailscale serve`](https://tailscale.com/kb/1312/serve) on the daemon's machine:
 
-Then open `https://<machine>.<tailnet>.ts.net/login?token=…`. Any reverse proxy works too. Set `X-Forwarded-Proto: https` so the session cookie gets `Secure`.
+  ```sh
+  tailscale serve --bg http://localhost:7323
+  ```
+
+  Then open `https://<machine>.<tailnet>.ts.net/login?token=…`. Any reverse proxy works too. Set `X-Forwarded-Proto: https` so the session cookie gets `Secure`.
+
+On a trusted home network you can skip both with `--allow-plaintext --listen 0.0.0.0:7323` and open one of the printed LAN URLs. Traffic is plain HTTP: anyone who sniffs the login URL or session cookie on that network can create issues as you and start Captains.
 
 ## License
 
