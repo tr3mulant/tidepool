@@ -4,6 +4,7 @@ Instructions for any coding agent working in this repo.
 
 - Keep it agent-agnostic. Don't commit tool-specific dirs (`.claude/`, `.cursor/`, `.codex/`, …).
 - Work on a branch and open a PR. `main` is protected.
+- Before opening a PR, run fmt, clippy, tests and typecheck (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `npm run typecheck` in `web/`); CI enforces them.
 
 ## Agent skills
 
