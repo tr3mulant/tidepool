@@ -585,6 +585,7 @@ impl Tidepool {
 /// The Signature the Captain starts its comments and PR bodies with.
 const SIGNATURE: &str = "> [!NOTE]\n> ⚓ **[Tidepool Captain](https://github.com/tr3mulant/tidepool) at the helm**";
 
+/// Why a Captain whose first stdout line is no `version` line (or that has none) is rejected.
 const NO_VERSION: &str = "no version line: factory older than protocol v1";
 
 /// The Frontend Protocol check on a Captain's first stdout line: `Err` says why it's rejected.

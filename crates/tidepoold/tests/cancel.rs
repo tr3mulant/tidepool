@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{Harness, REPO, Sse, authed, send, sse};
+use common::{Harness, REPO, Sse, authed, log, send, sse};
 use serde_json::{Value, json};
 
 /// A Harness whose `gh issue create` returns issue 7.
@@ -44,19 +44,6 @@ async fn working_task(r: &Router) -> (Sse, Value) {
     assert_eq!(s.next().await.data["status"], "starting");
     assert_eq!(s.next().await.data["status"], "working");
     (s, task)
-}
-
-/// The Task's whole log, through `end`.
-async fn log(r: &Router, id: &Value) -> Vec<Value> {
-    let mut s = sse(r, &format!("/api/tasks/{id}/events")).await;
-    let mut events = Vec::new();
-    loop {
-        let f = s.next().await;
-        if f.event == "end" {
-            return events;
-        }
-        events.push(f.data);
-    }
 }
 
 /// The outcomes of the log's `result` Events: a Task ends exactly once.

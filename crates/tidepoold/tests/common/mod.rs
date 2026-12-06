@@ -245,6 +245,19 @@ pub async fn authed(d: &Daemon) -> Router {
         }))
 }
 
+/// A Task's whole log, through `end` (once the Task has ended, its post-exit work included).
+pub async fn log(router: &Router, id: &serde_json::Value) -> Vec<serde_json::Value> {
+    let mut s = sse(router, &format!("/api/tasks/{id}/events")).await;
+    let mut events = Vec::new();
+    loop {
+        let f = s.next().await;
+        if f.event == "end" {
+            return events;
+        }
+        events.push(f.data);
+    }
+}
+
 /// An open SSE response, read one frame at a time.
 pub struct Sse {
     body: Body,

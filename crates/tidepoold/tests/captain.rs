@@ -3,7 +3,7 @@ mod common;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{Harness, REPO, Sse, authed, send, sse};
+use common::{Harness, REPO, Sse, authed, log, send, sse};
 use serde_json::{Value, json};
 
 /// A Harness whose `gh issue create` returns issue 7.
@@ -180,19 +180,6 @@ async fn a_captain_that_cannot_be_spawned_fails_the_task_with_a_reason() {
     assert!(reason.contains("tsx"), "{reason}");
 }
 
-/// The Task's whole log, read once the Task has ended (its Captain has exited).
-async fn log(r: &Router, task: &Value) -> Vec<Value> {
-    let mut e = sse(r, &format!("/api/tasks/{}/events", task["id"])).await;
-    let mut events = Vec::new();
-    loop {
-        let f = e.next().await;
-        if f.event == "end" {
-            return events;
-        }
-        events.push(f.data);
-    }
-}
-
 /// Waits for SIGTERM, then touches `got-term`. Short sleeps, not `sleep 60 &`: a SIGTERM
 /// that lands in a forked child before it execs is swallowed by the inherited trap, and
 /// that `sleep` would then hold the pipes open for its whole duration.
@@ -223,7 +210,7 @@ async fn rejected(sh: &str, reason: &str) {
     assert!(got.contains(reason), "{got}");
     assert!(got.contains("check #7"), "names the issue to check: {got}");
 
-    let events = log(&r, &task).await;
+    let events = log(&r, &task["id"]).await;
     let types = events.iter().map(|e| e["type"].as_str().unwrap());
     let types: Vec<_> = types.filter(|t| *t != "log").collect();
     assert_eq!(types, ["result"], "{events:?}");
@@ -239,7 +226,7 @@ async fn a_matching_version_line_is_stored_first() {
     let (mut s, task) = send_message(&r).await;
     s.next().await;
     statuses(&mut s).await;
-    let events = log(&r, &task).await;
+    let events = log(&r, &task["id"]).await;
     assert_eq!(events[0]["type"], "version");
     assert_eq!(events[0]["protocol"], 1);
 }
