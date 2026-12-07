@@ -139,7 +139,7 @@ impl Harness {
     /// `r#"[ "$1 $2" = "issue create" ] && echo https://github.com/acme/widgets/issues/7"#`.
     pub fn gh_script(&self, sh: &str) {
         let log = format!(
-            "n=0; while ! (set -C; : > {dir:?}/$n) 2>/dev/null; do n=$((n+1)); done\n\
+            "n=0; while ! (set -C; : > {dir:?}/$n) 2>/dev/null; do [ -d {dir:?} ] || exit 97; n=$((n+1)); done\n\
              printf '%s\\0' \"$@\" > {dir:?}/$n\n",
             dir = self.gh_calls
         );

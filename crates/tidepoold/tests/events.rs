@@ -36,20 +36,25 @@ async fn send_message(r: &Router) -> (i64, Sse) {
     (task["id"].as_i64().unwrap(), s)
 }
 
-/// Reads the Task stream until a Task leaves `starting`/`working`; returns that Task.
-async fn ended(s: &mut Sse) -> Value {
-    loop {
+/// Reads the Task stream until Task `id` leaves `starting`/`working`, then its log to `end`;
+/// returns that Task.
+async fn ended(r: &Router, id: i64, s: &mut Sse) -> Value {
+    let task = loop {
         let t = s.next().await.data;
         if !["starting", "working"].contains(&t["status"].as_str().unwrap()) {
-            return t;
+            break t;
         }
-    }
+    };
+    // Its post-exit work (the hand-back's `gh` calls) runs after the status; `end` follows
+    // it. Returning sooner drops the Harness under it and the runtime waits on it forever.
+    read_log(&mut sse(r, &format!("/api/tasks/{id}/events")).await).await;
+    task
 }
 
 /// Sends a message and waits until its Task has ended; returns the Task's id.
 async fn finished_task(r: &Router) -> i64 {
     let (id, mut s) = send_message(r).await;
-    ended(&mut s).await;
+    ended(r, id, &mut s).await;
     id
 }
 
@@ -246,7 +251,7 @@ async fn unknown_types_and_fields_are_kept() {
     );
     let r = authed(&h.start()).await;
     let (id, mut tasks) = send_message(&r).await;
-    assert_eq!(ended(&mut tasks).await["status"], "blocked");
+    assert_eq!(ended(&r, id, &mut tasks).await["status"], "blocked");
     let log = read_log(&mut sse(&r, &format!("/api/tasks/{id}/events")).await).await;
     assert_eq!(
         log[1..],
@@ -273,7 +278,7 @@ async fn a_malformed_stdout_line_is_logged_kills_the_captain_and_fails_the_task(
         ));
         let r = authed(&h.start()).await;
         let (id, mut tasks) = send_message(&r).await;
-        let task = ended(&mut tasks).await;
+        let task = ended(&r, id, &mut tasks).await;
         assert_eq!(
             (task["status"].as_str(), task["reason"].as_str()),
             (Some("failed"), Some(reason))
@@ -292,8 +297,8 @@ async fn a_long_malformed_line_is_cut_in_the_reason() {
     let long = "x".repeat(300);
     let h = hanging(&format!("echo '{long}'"));
     let r = authed(&h.start()).await;
-    let (_, mut tasks) = send_message(&r).await;
-    let reason = ended(&mut tasks).await["reason"].as_str().unwrap().to_string();
+    let (id, mut tasks) = send_message(&r).await;
+    let reason = ended(&r, id, &mut tasks).await["reason"].as_str().unwrap().to_string();
     assert_eq!(reason, format!("malformed stdout line: {}…", "x".repeat(200)));
 }
 
@@ -301,8 +306,8 @@ async fn a_long_malformed_line_is_cut_in_the_reason() {
 async fn a_captain_that_closes_stdout_without_a_result_is_killed_and_fails() {
     let h = hanging("exec >&-");
     let r = authed(&h.start()).await;
-    let (_, mut tasks) = send_message(&r).await;
-    let task = ended(&mut tasks).await;
+    let (id, mut tasks) = send_message(&r).await;
+    let task = ended(&r, id, &mut tasks).await;
     assert_eq!(task["status"], "failed");
     assert_eq!(task["reason"], "stdout ended without a result; exited by signal 15");
 }
@@ -315,7 +320,7 @@ async fn a_captain_that_exits_without_a_result_fails_and_its_log_says_so() {
     );
     let r = authed(&h.start()).await;
     let (id, mut tasks) = send_message(&r).await;
-    let task = ended(&mut tasks).await;
+    let task = ended(&r, id, &mut tasks).await;
     assert_eq!(task["status"], "failed");
     assert_eq!(task["reason"], "stdout ended without a result; exited 3");
     let log = read_log(&mut sse(&r, &format!("/api/tasks/{id}/events")).await).await;
@@ -329,8 +334,8 @@ async fn a_captain_that_exits_without_a_result_fails_and_its_log_says_so() {
 async fn a_captain_killed_by_a_signal_fails_without_a_result() {
     let h = harness("kill -9 $$");
     let r = authed(&h.start()).await;
-    let (_, mut tasks) = send_message(&r).await;
-    let task = ended(&mut tasks).await;
+    let (id, mut tasks) = send_message(&r).await;
+    let task = ended(&r, id, &mut tasks).await;
     assert_eq!(task["status"], "failed");
     assert_eq!(task["reason"], "stdout ended without a result; exited by signal 9");
 }
