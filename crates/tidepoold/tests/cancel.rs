@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{Harness, REPO, Sse, authed, log, send, sse};
+use common::{Harness, REPO, Sse, UNTIL_TERM, authed, log, send, sse};
 use serde_json::{Value, json};
 
 /// A Harness whose `gh issue create` returns issue 7.
@@ -142,11 +142,11 @@ async fn an_ended_task_cannot_be_canceled() {
 async fn a_task_with_a_result_can_be_canceled_while_its_captain_still_runs() {
     let h = harness();
     // Reports its result, then lingers (cleaning up) until SIGTERM.
-    h.factory_scenario(
+    h.factory_scenario(&format!(
         r#"trap 'exit 0' TERM
-echo '{"type":"result","ts":"t","outcome":"blocked"}'
-sleep 60 & wait"#,
-    );
+echo '{{"type":"result","ts":"t","outcome":"blocked"}}'
+{UNTIL_TERM}"#
+    ));
     let r = authed(&h.start_with(|o| o.cancel_grace = Duration::from_secs(60))).await;
     let mut s = sse(&r, "/api/tasks/stream").await;
     s.next().await;
@@ -185,7 +185,7 @@ async fn stopping_the_daemon_kills_a_captain_that_ignores_sigterm_after_the_grac
 fn term_recorder(h: &Harness) -> std::path::PathBuf {
     let marker = h.dir.path().join("term");
     h.factory_scenario(&format!(
-        "trap 'echo term > {marker:?}; exit 0' TERM\n{WORKING}\nsleep 60 & wait"
+        "trap 'echo term > {marker:?}; exit 0' TERM\n{WORKING}\n{UNTIL_TERM}"
     ));
     marker
 }

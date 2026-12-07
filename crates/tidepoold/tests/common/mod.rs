@@ -20,6 +20,12 @@ pub const REPO: &str = "acme/widgets";
 /// The first stdout line of a Frontend Protocol v1 factory.
 pub const VERSION_LINE: &str = r#"{"type":"version","ts":"t","protocol":1}"#;
 
+/// Waits for a SIGTERM the script traps. Short sleeps, not `sleep 60 & wait`: a SIGTERM
+/// that lands before the `sleep` is forked, or in it before it execs, never reaches it;
+/// the trap exits the script and the orphaned `sleep` holds the pipes open until the
+/// grace period's SIGKILL.
+pub const UNTIL_TERM: &str = "while :; do sleep 0.01; done";
+
 /// The header every comment tidepool posts starts with.
 pub const HARBOR_LOG: &str = "> [!NOTE]\n> 🌊 **[tidepool](https://github.com/tr3mulant/tidepool) harbor log**";
 

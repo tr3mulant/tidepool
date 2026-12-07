@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{HARBOR_LOG, Harness, REPO, authed, send, sse};
+use common::{HARBOR_LOG, Harness, REPO, UNTIL_TERM, authed, send, sse};
 use serde_json::{Value, json};
 
 const CLAIM: &str = r#"echo '{"type":"claim","ts":"t","issue":7,"claimed":true}'"#;
@@ -165,7 +165,7 @@ async fn a_canceled_claimed_task_hands_its_issue_back() {
     // Nobody assigned: the edit names no one to unassign.
     let issue = r#"{"labels":[{"name":"agent:working"}],"assignees":[]}"#;
     gh(&h, "[]", issue, "exit 0");
-    captain(&h, &format!("{CLAIM}\ntrap 'exit 0' TERM\nsleep 60 & wait"));
+    captain(&h, &format!("{CLAIM}\ntrap 'exit 0' TERM\n{UNTIL_TERM}"));
     let r = authed(&h.start()).await;
     let mut s = sse(&r, "/api/tasks/stream").await;
     s.next().await;
@@ -352,7 +352,7 @@ async fn a_failed_comment_is_logged_with_the_manual_fix() {
 
 /// Never claimed as far as the store knows: a Captain that hangs unless killed, after `sh`.
 fn unreported(sh: &str) -> String {
-    format!("{sh}\ntrap 'exit 0' TERM\nsleep 60 & wait")
+    format!("{sh}\ntrap 'exit 0' TERM\n{UNTIL_TERM}")
 }
 
 /// Runs one Task whose Captain plays `body` (canceled once its version line is in, if

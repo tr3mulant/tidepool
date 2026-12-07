@@ -3,7 +3,7 @@ mod common;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{Harness, REPO, Sse, authed, log, send, sse};
+use common::{Harness, REPO, Sse, UNTIL_TERM, authed, log, send, sse};
 use serde_json::{Value, json};
 
 /// A Harness whose `gh issue create` returns issue 7.
@@ -179,11 +179,6 @@ async fn a_captain_that_cannot_be_spawned_fails_the_task_with_a_reason() {
     let reason = seen[0]["reason"].as_str().unwrap();
     assert!(reason.contains("tsx"), "{reason}");
 }
-
-/// Waits for SIGTERM, then touches `got-term`. Short sleeps, not `sleep 60 &`: a SIGTERM
-/// that lands in a forked child before it execs is swallowed by the inherited trap, and
-/// that `sleep` would then hold the pipes open for its whole duration.
-const UNTIL_TERM: &str = "while :; do sleep 0.01; done";
 
 /// A factory that prints `first`, then a claim that must go unread, then waits for SIGTERM.
 fn killable(first: &str) -> String {
