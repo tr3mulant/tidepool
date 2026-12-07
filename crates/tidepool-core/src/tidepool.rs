@@ -473,7 +473,9 @@ impl Tidepool {
     }
 
     /// Follows the Captain: the first stdout line must be a v1 `version` line, else the
-    /// Captain is killed and the Task fails. Then every stdout Event is logged, the first
+    /// Captain is killed and the Task fails. A stdout that ends with no line at all means
+    /// the factory never started: the Captain is killed if still running and the Task
+    /// fails on exit, with no hand-back. Then every stdout Event is logged, the first
     /// `text`/`toolCall` → `working`, `result` → its outcome. After the `result` (or a
     /// rejection), stdout is drained unread and the exit code doesn't count; stderr lines
     /// are logged as `log {text}` until the process exits. Then: the daemon's own `result`
@@ -509,10 +511,14 @@ impl Tidepool {
                     // A cancel or stop can end the stream first; that is not the factory's fault.
                     let canceled = self.captains.lock().unwrap().get(&id).is_some_and(|c| c.canceled);
                     if !versioned && !has_result && !canceled && !self.stopping.load(Ordering::SeqCst) {
-                        has_result = true;
                         match end {
-                            Err(e) => reject(&format!("reading the Captain's stdout failed: {e}")),
-                            Ok(_) => reject(NO_VERSION),
+                            Err(e) => {
+                                has_result = true;
+                                reject(&format!("reading the Captain's stdout failed: {e}"));
+                            }
+                            // No stdout at all: the factory never started (Frontend Protocol
+                            // Failures). Kill it in case it's still running; the exit says why.
+                            Ok(_) => self.kill(id, pgid),
                         }
                     }
                     continue;
@@ -577,7 +583,14 @@ impl Tidepool {
                 },
                 Err(e) => format!("(wait failed: {e})"),
             };
-            self.fail(id, &format!("exited {how} without a result"));
+            if versioned {
+                self.fail(id, &format!("exited {how} without a result"));
+            } else {
+                self.fail(
+                    id,
+                    &format!("factory didn't start: exited {how} with no stdout; its stderr is in the log"),
+                );
+            }
         }
         let me = self.clone();
         tokio::task::spawn_blocking(move || me.hand_back(id))
@@ -591,7 +604,7 @@ impl Tidepool {
 /// The Signature the Captain starts its comments and PR bodies with.
 const SIGNATURE: &str = "> [!NOTE]\n> ⚓ **[Tidepool Captain](https://github.com/tr3mulant/tidepool) at the helm**";
 
-/// Why a Captain whose first stdout line is no `version` line (or that has none) is rejected.
+/// Why a Captain whose first stdout line is no `version` line is rejected.
 const NO_VERSION: &str = "no version line: factory older than protocol v1";
 
 /// The Frontend Protocol check on a Captain's first stdout line: `Err` says why it's rejected.

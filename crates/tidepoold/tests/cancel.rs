@@ -87,6 +87,25 @@ async fn cancel_stops_a_captain_that_exits_on_sigterm() {
 }
 
 #[tokio::test]
+async fn cancel_before_the_version_line_is_a_cancel_not_a_failure() {
+    let h = harness();
+    // No `version` line: the Captain is canceled before it writes any stdout.
+    h.factory_scenario_raw("trap 'exit 0' TERM\necho up > up\nwhile :; do sleep 0.01; done");
+    let r = authed(&h.start()).await;
+    let mut s = sse(&r, "/api/tasks/stream").await;
+    assert_eq!(s.next().await.event, "snapshot");
+    let (_, task) = create(&r).await;
+    assert_eq!(s.next().await.data["status"], "starting");
+    wait_for_file(&h.factory.join("up")).await;
+
+    assert_eq!(cancel(&r, &task["id"]).await.0, StatusCode::ACCEPTED);
+    let done = s.next().await.data;
+    assert_eq!(done["status"], "canceled", "{done}");
+    let events = log(&r, &task["id"]).await;
+    assert_eq!(results(&events), ["canceled"]);
+}
+
+#[tokio::test]
 async fn cancel_kills_a_captain_that_ignores_sigterm_after_the_grace_period() {
     let h = harness();
     h.factory_scenario(&format!("trap '' TERM\n{WORKING}\nsleep 60"));

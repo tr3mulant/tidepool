@@ -252,9 +252,42 @@ async fn a_first_line_that_is_not_version_is_rejected() {
     rejected(&killable(""), "no version line: factory older than protocol v1").await;
 }
 
+/// Runs one Task on factory script `sh` that writes no stdout and expects the Frontend
+/// Protocol's "factory never started": failed with `reason`, stderr logged, no hand-back.
+async fn never_started(sh: &str, reason: &str) -> Harness {
+    let h = harness();
+    h.factory_scenario_raw(sh);
+    let r = authed(&h.start()).await;
+    let (mut s, task) = send_message(&r).await;
+    s.next().await;
+    let seen = statuses(&mut s).await;
+    assert_eq!(status_names(&seen), ["failed"]);
+    assert_eq!(seen[0]["reason"], reason);
+
+    let events = log(&r, &task["id"]).await;
+    assert_eq!(events[0]["type"], "log");
+    assert_eq!(events[0]["text"], "Cannot find module");
+    assert_eq!(h.gh_calls().len(), 1, "only the issue create: no hand-back");
+    h
+}
+
 #[tokio::test]
-async fn a_stream_that_ends_before_a_version_line_is_rejected() {
-    // stdout closes while the process keeps running.
-    let sh = format!("trap 'touch got-term; exit 0' TERM\nexec >/dev/null\n{UNTIL_TERM}");
-    rejected(&sh, "no version line: factory older than protocol v1").await;
+async fn a_factory_that_exits_with_no_stdout_never_started() {
+    never_started(
+        "echo 'Cannot find module' >&2\nexit 1",
+        "factory didn't start: exited 1 with no stdout; its stderr is in the log",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_factory_that_closes_stdout_and_keeps_running_is_killed() {
+    let sh =
+        format!("trap 'touch got-term; exit 0' TERM\necho 'Cannot find module' >&2\nexec >/dev/null\n{UNTIL_TERM}");
+    let h = never_started(
+        &sh,
+        "factory didn't start: exited 0 with no stdout; its stderr is in the log",
+    )
+    .await;
+    assert!(h.factory.join("got-term").exists(), "Captain not killed");
 }
