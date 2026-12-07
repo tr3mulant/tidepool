@@ -8,6 +8,8 @@ on:
 jobs:
   ci:
     runs-on: ubuntu-latest
+    # A hung test fails in minutes instead of GitHub's 6-hour default.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       # rustup on the runner installs the toolchain pinned in rust-toolchain.toml.
