@@ -498,19 +498,25 @@ impl Tidepool {
                 l = stdout.next_segment(), if stdout_open => (l, true),
                 l = stderr.next_segment(), if stderr_open => (l, false),
             };
-            let Ok(Some(line)) = line else {
-                if !from_stdout {
-                    stderr_open = false;
+            let line = match line {
+                Ok(Some(line)) => line,
+                end => {
+                    if !from_stdout {
+                        stderr_open = false;
+                        continue;
+                    }
+                    stdout_open = false;
+                    // A cancel or stop can end the stream first; that is not the factory's fault.
+                    let canceled = self.captains.lock().unwrap().get(&id).is_some_and(|c| c.canceled);
+                    if !versioned && !has_result && !canceled && !self.stopping.load(Ordering::SeqCst) {
+                        has_result = true;
+                        match end {
+                            Err(e) => reject(&format!("reading the Captain's stdout failed: {e}")),
+                            Ok(_) => reject(NO_VERSION),
+                        }
+                    }
                     continue;
                 }
-                stdout_open = false;
-                // A cancel or stop can end the stream first; that is not the factory's fault.
-                let canceled = self.captains.lock().unwrap().get(&id).is_some_and(|c| c.canceled);
-                if !versioned && !has_result && !canceled && !self.stopping.load(Ordering::SeqCst) {
-                    has_result = true;
-                    reject(NO_VERSION);
-                }
-                continue;
             };
             if has_result && from_stdout {
                 continue; // keep draining so the Captain never blocks on a full pipe
@@ -594,13 +600,14 @@ fn check_version(line: &str) -> Result<(), String> {
     if v["type"] != "version" {
         return Err(NO_VERSION.into());
     }
-    if v["protocol"] == 1 {
-        return Ok(());
+    match v["protocol"].as_u64() {
+        Some(1) => Ok(()),
+        Some(major) => Err(format!("factory speaks Frontend Protocol v{major}; tidepool speaks v1")),
+        None => Err(format!(
+            "version line's protocol {} is not a major; tidepool speaks v1",
+            v["protocol"]
+        )),
     }
-    Err(format!(
-        "factory speaks Frontend Protocol v{}; tidepool speaks v1",
-        v["protocol"]
-    ))
 }
 
 /// Signals a Captain's whole process group: tsx and the node child it runs.

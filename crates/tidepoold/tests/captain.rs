@@ -238,6 +238,16 @@ async fn another_protocol_major_is_rejected_naming_both() {
 }
 
 #[tokio::test]
+async fn a_protocol_that_is_not_a_major_is_rejected_as_unreadable() {
+    let v1_0 = r#"echo '{"type":"version","ts":"t","protocol":1.0}'"#;
+    rejected(
+        &killable(v1_0),
+        "version line's protocol 1.0 is not a major; tidepool speaks v1",
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn a_first_line_that_is_not_version_is_rejected() {
     rejected(&killable(""), "no version line: factory older than protocol v1").await;
 }
