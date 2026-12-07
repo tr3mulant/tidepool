@@ -502,13 +502,14 @@ impl Tidepool {
             let check = format!("check #{}: a slow kill can land after the claim", task.issue);
             self.fail(id, &format!("{why}; {check}"));
         };
-        // Fails the Task: the stream broke after the version line (Frontend Protocol Failures).
-        let distrust = |why: &str| {
+        // Kills the Captain and fails the Task: the stream broke after the version line
+        // (Frontend Protocol Failures).
+        let fail_untrusted = |why: &str| {
             self.kill(id, pgid);
             self.end(id, Status::Failed, why, true);
         };
         // A cancel or stop is killing the Captain: its stream ending is not the factory's fault.
-        let killing = || {
+        let being_killed = || {
             let canceled = self.captains.lock().unwrap().get(&id).is_some_and(|c| c.canceled);
             canceled || self.stopping.load(Ordering::SeqCst)
         };
@@ -518,6 +519,8 @@ impl Tidepool {
         let mut stderr = BufReader::new(child.stderr.take().unwrap()).split(b'\n');
         let (mut stdout_open, mut stderr_open) = (true, true);
         let (mut working, mut claimed, mut has_result) = (false, false, false);
+        // stdout ended after the version line with no `result`, not by a cancel or stop.
+        let mut cut_short = false;
         while stdout_open || stderr_open {
             let (line, from_stdout) = tokio::select! {
                 l = stdout.next_segment(), if stdout_open => (l, true),
@@ -531,13 +534,13 @@ impl Tidepool {
                         continue;
                     }
                     stdout_open = false;
-                    if has_result || killing() {
+                    if has_result || being_killed() {
                         continue;
                     }
                     match end {
                         Err(e) if versioned => {
                             has_result = true;
-                            distrust(&format!("reading the Captain's stdout failed: {e}"));
+                            fail_untrusted(&format!("reading the Captain's stdout failed: {e}"));
                         }
                         Err(e) => {
                             has_result = true;
@@ -545,8 +548,11 @@ impl Tidepool {
                         }
                         // No stdout at all: the factory never started (Frontend Protocol
                         // Failures). After the version line: stdout ended without a result.
-                        // Either way kill it in case it's still running; the exit says why.
-                        Ok(_) => self.kill(id, pgid),
+                        // Either way kill it in case it's still running; the exit says how.
+                        Ok(_) => {
+                            cut_short = versioned;
+                            self.kill(id, pgid);
+                        }
                     }
                     continue;
                 }
@@ -570,11 +576,11 @@ impl Tidepool {
                     self.log_text(id, &line);
                     // A malformed stdout line: stop interpreting stdout, unless a cancel or
                     // stop's kill just cut the line short.
-                    if from_stdout && !killing() {
+                    if from_stdout && !being_killed() {
                         has_result = true;
-                        let cut: String = line.chars().take(200).collect();
+                        let cut: String = line.chars().take(REASON_LINE_CHARS).collect();
                         let more = if cut.len() < line.len() { "…" } else { "" };
-                        distrust(&format!("malformed stdout line: {cut}{more}"));
+                        fail_untrusted(&format!("malformed stdout line: {cut}{more}"));
                     }
                     continue;
                 }
@@ -605,28 +611,27 @@ impl Tidepool {
         if self.stopping.load(Ordering::SeqCst) {
             return; // the next start's recovery ends the Task and hands it back
         }
+        let how = match exit {
+            Ok(s) => match (s.code(), s.signal()) {
+                (Some(c), _) => c.to_string(),
+                (_, Some(n)) => format!("by signal {n}"),
+                _ => s.to_string(),
+            },
+            Err(e) => format!("(wait failed: {e})"),
+        };
         if has_result {
             // The Captain's own result stands, even if it arrived during a cancel's grace.
+        } else if cut_short {
+            // Before any cancel: the stream had already failed.
+            let reason = format!("stdout ended without a result; exited {how}");
+            self.end(id, Status::Failed, &reason, true);
         } else if captain.is_some_and(|c| c.canceled) {
             self.end(id, Status::Canceled, "canceled by the developer", true);
         } else {
-            let how = match exit {
-                Ok(s) => match (s.code(), s.signal()) {
-                    (Some(c), _) => c.to_string(),
-                    (_, Some(n)) => format!("by signal {n}"),
-                    _ => s.to_string(),
-                },
-                Err(e) => format!("(wait failed: {e})"),
-            };
-            if versioned {
-                // stdout ended without a result: the stream can't be trusted.
-                self.end(id, Status::Failed, &format!("exited {how} without a result"), true);
-            } else {
-                self.fail(
-                    id,
-                    &format!("factory didn't start: exited {how} with no stdout; its stderr is in the log"),
-                );
-            }
+            self.fail(
+                id,
+                &format!("factory didn't start: exited {how} with no stdout; its stderr is in the log"),
+            );
         }
         let me = self.clone();
         tokio::task::spawn_blocking(move || me.hand_back(id))
@@ -639,6 +644,9 @@ impl Tidepool {
 
 /// The Signature the Captain starts its comments and PR bodies with.
 const SIGNATURE: &str = "> [!NOTE]\n> ⚓ **[Tidepool Captain](https://github.com/tr3mulant/tidepool) at the helm**";
+
+/// How much of a malformed stdout line its Task's reason quotes.
+const REASON_LINE_CHARS: usize = 200;
 
 /// Why a Captain whose first stdout line is no `version` line is rejected.
 const NO_VERSION: &str = "no version line: factory older than protocol v1";

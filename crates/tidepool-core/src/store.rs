@@ -91,8 +91,8 @@ impl Store {
     }
 
     /// Sets a Task's status, `reason` and `pr_url`; returns the updated Task.
-    /// A Task that turns `failed` or `canceled` now owes a hand-back if it is claimed, or
-    /// whatever its stored claim with `check_issue` (the claim may have landed unreported).
+    /// A Task that turns `failed` or `canceled` now owes a hand-back if claimed, or if
+    /// `check_issue` (the claim may have landed unreported).
     ///
     /// # Errors
     /// The store fails.

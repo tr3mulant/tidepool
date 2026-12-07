@@ -304,7 +304,7 @@ async fn a_captain_that_closes_stdout_without_a_result_is_killed_and_fails() {
     let (_, mut tasks) = send_message(&r).await;
     let task = ended(&mut tasks).await;
     assert_eq!(task["status"], "failed");
-    assert_eq!(task["reason"], "exited by signal 15 without a result");
+    assert_eq!(task["reason"], "stdout ended without a result; exited by signal 15");
 }
 
 #[tokio::test]
@@ -317,12 +317,12 @@ async fn a_captain_that_exits_without_a_result_fails_and_its_log_says_so() {
     let (id, mut tasks) = send_message(&r).await;
     let task = ended(&mut tasks).await;
     assert_eq!(task["status"], "failed");
-    assert_eq!(task["reason"], "exited 3 without a result");
+    assert_eq!(task["reason"], "stdout ended without a result; exited 3");
     let log = read_log(&mut sse(&r, &format!("/api/tasks/{id}/events")).await).await;
     assert_eq!(log.len(), 4); // then the hand-back check's line
     assert_eq!(log[2]["type"], "result");
     assert_eq!(log[2]["outcome"], "failed");
-    assert_eq!(log[2]["reason"], "exited 3 without a result");
+    assert_eq!(log[2]["reason"], "stdout ended without a result; exited 3");
 }
 
 #[tokio::test]
@@ -332,5 +332,5 @@ async fn a_captain_killed_by_a_signal_fails_without_a_result() {
     let (_, mut tasks) = send_message(&r).await;
     let task = ended(&mut tasks).await;
     assert_eq!(task["status"], "failed");
-    assert_eq!(task["reason"], "exited by signal 9 without a result");
+    assert_eq!(task["reason"], "stdout ended without a result; exited by signal 9");
 }
