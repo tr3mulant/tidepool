@@ -91,19 +91,27 @@ impl Store {
     }
 
     /// Sets a Task's status, `reason` and `pr_url`; returns the updated Task.
-    /// A claimed Task that turns `failed` or `canceled` now owes a hand-back.
+    /// A Task that turns `failed` or `canceled` now owes a hand-back if it is claimed, or
+    /// whatever its stored claim with `check_issue` (the claim may have landed unreported).
     ///
     /// # Errors
     /// The store fails.
-    pub fn set_status(&self, id: i64, status: Status, reason: Option<&str>, pr_url: Option<&str>) -> Result<Task> {
+    pub fn set_status(
+        &self,
+        id: i64,
+        status: Status,
+        reason: Option<&str>,
+        pr_url: Option<&str>,
+        check_issue: bool,
+    ) -> Result<Task> {
         Ok(self.conn.query_row(
             &format!(
                 "UPDATE tasks SET status = ?2, reason = ?3, pr_url = ?4, updated_at = {NOW},
-                                  hand_back_pending = claimed AND ?5
+                                  hand_back_pending = (claimed OR ?6) AND ?5
                  WHERE id = ?1
                  RETURNING {TASK_COLS}"
             ),
-            (id, status, reason, pr_url, status.needs_hand_back()),
+            (id, status, reason, pr_url, status.needs_hand_back(), check_issue),
             task_row,
         )?)
     }

@@ -9,16 +9,18 @@ use serde_json::{Value, json};
 
 const CLAIM: &str = r#"echo '{"type":"claim","ts":"t","issue":7,"claimed":true}'"#;
 
-/// `gh`: issue create → issue 7, no open PR, `agent:working` on the issue, the rest ok.
-fn gh(h: &Harness) {
-    h.gh_script(
+/// `gh`: issue create → issue 7, `pr list` → `prs`, `issue view` → `issue` (JSON), the rest ok.
+fn gh(h: &Harness, prs: &str, issue: &str) {
+    h.gh_script(&format!(
         r#"case "$1 $2" in
   "issue create") echo https://github.com/acme/widgets/issues/7 ;;
-  "pr list") echo '[]' ;;
-  "issue view") echo '{"labels":[{"name":"agent:working"}],"assignees":[{"login":"sandcastle-bot"}]}' ;;
-esac"#,
-    );
+  "pr list") echo '{prs}' ;;
+  "issue view") echo '{issue}' ;;
+esac"#
+    ));
 }
+
+const WORKING: &str = r#"{"labels":[{"name":"agent:working"}],"assignees":[{"login":"sandcastle-bot"}]}"#;
 
 async fn create(r: &axum::Router) -> Value {
     let req = Request::post("/api/tasks")
@@ -89,7 +91,7 @@ fn hand_back_calls(h: &Harness) -> Vec<String> {
 #[tokio::test]
 async fn a_claimed_task_fails_and_its_issue_is_handed_back() {
     let h = Harness::new();
-    gh(&h);
+    gh(&h, "[]", WORKING);
     let id = interrupted_task(&h, CLAIM, 2);
     assert_eq!(hand_back_calls(&h), Vec::<String>::new());
 
@@ -119,7 +121,7 @@ async fn a_claimed_task_fails_and_its_issue_is_handed_back() {
 #[tokio::test]
 async fn a_claimed_task_that_failed_before_the_crash_is_handed_back_once() {
     let h = Harness::new();
-    gh(&h);
+    gh(&h, "[]", WORKING);
     // The Captain fails, then the daemon dies before the process exits (no hand-back yet).
     let failed =
         r#"echo '{"type":"result","ts":"t","outcome":"failed","reason":"usage limit hit","resets":"3pm (UTC)"}'"#;
@@ -156,23 +158,37 @@ async fn a_claimed_task_that_failed_before_the_crash_is_handed_back_once() {
 }
 
 #[tokio::test]
-async fn an_unclaimed_task_fails_without_touching_the_issue() {
+async fn an_unclaimed_task_fails_and_its_live_issue_decides_the_hand_back() {
+    // The claim may have landed on GitHub unreported.
+    for (issue, calls) in [
+        (WORKING, &["pr list", "issue view", "issue edit", "issue comment"][..]),
+        (r#"{"labels":[],"assignees":[]}"#, &["pr list", "issue view"][..]),
+    ] {
+        let h = Harness::new();
+        gh(&h, "[]", issue);
+        let id = interrupted_task(&h, r#"echo '{"type":"text","ts":"t","text":"hi"}'"#, 2);
+
+        let r = authed(&h.start()).await;
+        let (task, log) = after_restart(&r, id).await;
+
+        assert_eq!(task["status"], "failed");
+        assert_eq!(types(&log), ["version", "text", "result", "log"]);
+        assert_eq!(hand_back_calls(&h), calls, "{issue}");
+    }
+
     let h = Harness::new();
-    gh(&h);
-    let id = interrupted_task(&h, r#"echo '{"type":"text","ts":"t","text":"hi"}'"#, 2);
-
+    let own_pr = r#"[{"url":"https://github.com/acme/widgets/pull/9","headRepositoryOwner":{"login":"acme"}}]"#;
+    gh(&h, own_pr, "{}");
+    let id = interrupted_task(&h, ":", 1);
     let r = authed(&h.start()).await;
-    let (task, log) = after_restart(&r, id).await;
-
-    assert_eq!(task["status"], "failed");
-    assert_eq!(types(&log), ["version", "text", "result"]);
-    assert_eq!(hand_back_calls(&h), Vec::<String>::new());
+    after_restart(&r, id).await;
+    assert_eq!(hand_back_calls(&h), ["pr list", "issue comment"]);
 }
 
 #[tokio::test]
 async fn ended_tasks_stay_as_they_were_and_ids_are_not_reused() {
     let h = Harness::new();
-    gh(&h);
+    gh(&h, "[]", WORKING);
     h.factory_scenario(r#"echo '{"type":"result","ts":"t","outcome":"blocked","reason":"no"}'"#);
     let d = h.start();
     let r = authed(&d).await;

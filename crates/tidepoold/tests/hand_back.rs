@@ -1,4 +1,5 @@
 //! Hand-back: a claimed Task that fails or is canceled gives its issue back to the developer.
+//! An ending without the Captain's own `result` checks the live issue whatever the stored claim.
 
 mod common;
 
@@ -30,10 +31,11 @@ esac"#
 /// Claimed by the factory's own account, not the developer's.
 const WORKING_LABELS: &str = r#"{"labels":[{"name":"agent:working"}],"assignees":[{"login":"sandcastle-bot"}]}"#;
 
-/// The factory runs `body` for the first Task only; later Tasks exit at once (unclaimed),
+/// The factory runs `body` for the first Task only; later Tasks end `blocked` at once,
 /// so [`settle`] adds no hand-back of its own.
 fn captain(h: &Harness, body: &str) {
-    h.factory_scenario(&format!("[ -e ran ] && exit 0\ntouch ran\n{body}"));
+    let blocked = r#"echo '{"type":"result","ts":"t","outcome":"blocked"}'"#;
+    h.factory_scenario(&format!("[ -e ran ] && {{ {blocked}; exit 0; }}\ntouch ran\n{body}"));
 }
 
 async fn create(r: &Router) -> (StatusCode, Value) {
@@ -346,4 +348,51 @@ async fn a_failed_comment_is_logged_with_the_manual_fix() {
         ["handing #7 back failed at commenting: HTTP 502\n\
           Fix by hand: comment on #7 why the Task failed: usage limit hit"]
     );
+}
+
+/// Never claimed as far as the store knows: a Captain that hangs unless killed, after `sh`.
+fn unreported(sh: &str) -> String {
+    format!("{sh}\ntrap 'exit 0' TERM\nsleep 60 & wait")
+}
+
+/// Runs one Task whose Captain plays `body` (canceled once its version line is in, if
+/// `cancel`) against an issue whose open PRs are `prs` and whose state is `issue`;
+/// returns the hand-back's `gh` calls as `<cmd> <sub>`.
+async fn hand_back_of(body: &str, cancel: bool, prs: &str, issue: &str) -> Vec<String> {
+    let h = Harness::new();
+    gh(&h, prs, issue, "exit 0");
+    captain(&h, body);
+    let r = authed(&h.start()).await;
+    let (_, task) = create(&r).await;
+    if cancel {
+        let mut e = sse(&r, &format!("/api/tasks/{}/events", task["id"])).await;
+        assert_eq!(e.next().await.data["type"], "version");
+        let req = Request::post(format!("/api/tasks/{}/cancel", task["id"]));
+        assert_eq!(send(&r, req.body(Body::empty()).unwrap()).await.0, StatusCode::ACCEPTED);
+    }
+    settle(&r).await;
+    hand_back_calls(&h).into_iter().map(|c| c[..2].join(" ")).collect()
+}
+
+#[tokio::test]
+async fn an_ending_without_a_result_checks_the_live_issue_whatever_the_stored_claim() {
+    let own_pr = r#"[{"url":"https://github.com/acme/widgets/pull/9","headRepositoryOwner":{"login":"acme"}}]"#;
+    let not_working = r#"{"labels":[{"name":"ready-for-agent"}],"assignees":[]}"#;
+    let endings = [
+        ("malformed line", unreported("echo 'npm warn deprecated'"), false),
+        ("stdout closed", unreported("exec >&-"), false),
+        ("canceled", unreported(":"), true),
+    ];
+    for (ending, body, cancel) in &endings {
+        let calls = hand_back_of(body, *cancel, "[]", WORKING_LABELS).await;
+        assert_eq!(
+            calls,
+            ["pr list", "issue view", "issue edit", "issue comment"],
+            "{ending}: handed back"
+        );
+        let calls = hand_back_of(body, *cancel, own_pr, WORKING_LABELS).await;
+        assert_eq!(calls, ["pr list", "issue comment"], "{ending}: left claimed");
+        let calls = hand_back_of(body, *cancel, "[]", not_working).await;
+        assert_eq!(calls, ["pr list", "issue view"], "{ending}: untouched");
+    }
 }

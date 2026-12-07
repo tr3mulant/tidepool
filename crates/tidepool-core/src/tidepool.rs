@@ -126,13 +126,14 @@ impl Tidepool {
         &self.config.repos
     }
 
-    /// Fails every Task the last daemon left running (its Captain died with it), then
-    /// hands back every issue still owed one, including Tasks that had already failed.
+    /// Fails every Task the last daemon left running (its Captain died with it; it may have
+    /// claimed unreported, so each owes a check of its issue), then hands back every issue
+    /// still owed one, including Tasks that had already failed.
     /// Runs before anyone can watch, so nothing waits on it.
     fn recover(&self) -> Result<()> {
         let tasks = self.store.lock().unwrap().tasks()?;
         for task in tasks.iter().filter(|t| !t.status.is_ended()) {
-            self.fail(task.id, "interrupted by daemon restart");
+            self.end(task.id, Status::Failed, "interrupted by daemon restart", true);
         }
         let pending = self.store.lock().unwrap().pending_hand_backs()?;
         for id in pending {
@@ -371,20 +372,27 @@ impl Tidepool {
         self.log(id, &event(json!({"type": "log", "text": text})));
     }
 
-    /// A daemon-made `result {outcome, reason}` Event, then that status.
-    fn end(&self, id: i64, status: Status, reason: &str) {
+    /// A daemon-made `result {outcome, reason}` Event, then that status. `check_issue`:
+    /// the Captain's stream can't be trusted, so the hand-back checks the live issue
+    /// whatever the stored claim (Frontend Protocol Failures).
+    fn end(&self, id: i64, status: Status, reason: &str, check_issue: bool) {
         let result = json!({"type": "result", "outcome": status.as_str(), "reason": reason});
         self.log(id, &event(result));
-        self.set_status(id, status, Some(reason), None);
+        self.set_status(id, status, Some(reason), None, check_issue);
     }
 
+    /// Fails a Task whose stored claim is trusted.
     fn fail(&self, id: i64, reason: &str) {
-        self.end(id, Status::Failed, reason);
+        self.end(id, Status::Failed, reason, false);
     }
 
     /// Stores a Task's new status and broadcasts the whole Task.
-    fn set_status(&self, id: i64, status: Status, reason: Option<&str>, pr_url: Option<&str>) {
-        let res = self.store.lock().unwrap().set_status(id, status, reason, pr_url);
+    fn set_status(&self, id: i64, status: Status, reason: Option<&str>, pr_url: Option<&str>, check_issue: bool) {
+        let res = self
+            .store
+            .lock()
+            .unwrap()
+            .set_status(id, status, reason, pr_url, check_issue);
         match res {
             Ok(task) => {
                 let _ = self.tasks.send(task);
@@ -404,14 +412,16 @@ impl Tidepool {
         let reason = result["reason"].as_str();
         let outcome = result["outcome"].as_str();
         match outcome.map(str::parse) {
-            Some(Ok(s @ (Status::PrOpened | Status::Blocked))) => self.set_status(id, s, reason, result["pr"].as_str()),
+            Some(Ok(s @ (Status::PrOpened | Status::Blocked))) => {
+                self.set_status(id, s, reason, result["pr"].as_str(), false)
+            }
             Some(Ok(Status::Failed)) => {
                 let reason = reason.unwrap_or("the Captain failed without a reason");
-                self.set_status(id, Status::Failed, Some(reason), None)
+                self.set_status(id, Status::Failed, Some(reason), None, false)
             }
             _ => {
                 let reason = format!("unknown result outcome {outcome:?}");
-                self.set_status(id, Status::Failed, Some(&reason), None)
+                self.set_status(id, Status::Failed, Some(&reason), None, false)
             }
         }
     }
@@ -476,10 +486,13 @@ impl Tidepool {
     /// Captain is killed and the Task fails. A stdout that ends with no line at all means
     /// the factory never started: the Captain is killed if still running and the Task
     /// fails on exit, with no hand-back. Then every stdout Event is logged, the first
-    /// `text`/`toolCall` → `working`, `result` → its outcome. After the `result` (or a
-    /// rejection), stdout is drained unread and the exit code doesn't count; stderr lines
-    /// are logged as `log {text}` until the process exits. Then: the daemon's own `result`
-    /// if the Captain sent none, the hand-back if one is owed, and the repo is released.
+    /// `text`/`toolCall` → `working`, `result` → its outcome. A malformed stdout line is
+    /// logged, the Captain killed and the Task failed; a stdout that ends without a
+    /// `result` gets the Captain killed and the Task failed on exit. Both check the live
+    /// issue for a hand-back, as a cancel does. After the `result` (or a failure),
+    /// stdout is drained unread and the exit code doesn't count; stderr lines are logged
+    /// as `log {text}` until the process exits. Then: the daemon's own `result` if the
+    /// Captain sent none, the hand-back if one is owed, and the repo is released.
     async fn supervise(self: Arc<Self>, task: Task, mut child: Child) {
         let id = task.id;
         let pgid = child.id().expect("not yet waited") as i32;
@@ -488,6 +501,16 @@ impl Tidepool {
             self.kill(id, pgid);
             let check = format!("check #{}: a slow kill can land after the claim", task.issue);
             self.fail(id, &format!("{why}; {check}"));
+        };
+        // Fails the Task: the stream broke after the version line (Frontend Protocol Failures).
+        let distrust = |why: &str| {
+            self.kill(id, pgid);
+            self.end(id, Status::Failed, why, true);
+        };
+        // A cancel or stop is killing the Captain: its stream ending is not the factory's fault.
+        let killing = || {
+            let canceled = self.captains.lock().unwrap().get(&id).is_some_and(|c| c.canceled);
+            canceled || self.stopping.load(Ordering::SeqCst)
         };
         let mut versioned = false;
         // Byte segments, not `lines()`: a non-UTF-8 line must not stop the reading.
@@ -508,18 +531,22 @@ impl Tidepool {
                         continue;
                     }
                     stdout_open = false;
-                    // A cancel or stop can end the stream first; that is not the factory's fault.
-                    let canceled = self.captains.lock().unwrap().get(&id).is_some_and(|c| c.canceled);
-                    if !versioned && !has_result && !canceled && !self.stopping.load(Ordering::SeqCst) {
-                        match end {
-                            Err(e) => {
-                                has_result = true;
-                                reject(&format!("reading the Captain's stdout failed: {e}"));
-                            }
-                            // No stdout at all: the factory never started (Frontend Protocol
-                            // Failures). Kill it in case it's still running; the exit says why.
-                            Ok(_) => self.kill(id, pgid),
+                    if has_result || killing() {
+                        continue;
+                    }
+                    match end {
+                        Err(e) if versioned => {
+                            has_result = true;
+                            distrust(&format!("reading the Captain's stdout failed: {e}"));
                         }
+                        Err(e) => {
+                            has_result = true;
+                            reject(&format!("reading the Captain's stdout failed: {e}"));
+                        }
+                        // No stdout at all: the factory never started (Frontend Protocol
+                        // Failures). After the version line: stdout ended without a result.
+                        // Either way kill it in case it's still running; the exit says why.
+                        Ok(_) => self.kill(id, pgid),
                     }
                     continue;
                 }
@@ -536,11 +563,19 @@ impl Tidepool {
                     continue;
                 }
             }
-            // An Event is a stdout JSON object with a string `type`; anything else is a `log` line.
+            // An Event is a stdout JSON object with a string `type`; stderr lines are `log` lines.
             let parsed = match serde_json::from_str::<Value>(&line) {
                 Ok(Value::Object(e)) if from_stdout && e.get("type").is_some_and(Value::is_string) => e,
                 _ => {
                     self.log_text(id, &line);
+                    // A malformed stdout line: stop interpreting stdout, unless a cancel or
+                    // stop's kill just cut the line short.
+                    if from_stdout && !killing() {
+                        has_result = true;
+                        let cut: String = line.chars().take(200).collect();
+                        let more = if cut.len() < line.len() { "…" } else { "" };
+                        distrust(&format!("malformed stdout line: {cut}{more}"));
+                    }
                     continue;
                 }
             };
@@ -549,7 +584,7 @@ impl Tidepool {
             match parsed["type"].as_str() {
                 Some("text" | "toolCall") if !working => {
                     working = true;
-                    self.set_status(id, Status::Working, None, None);
+                    self.set_status(id, Status::Working, None, None, false);
                 }
                 Some("claim") if parsed["claimed"] == true && !claimed => {
                     claimed = true;
@@ -573,7 +608,7 @@ impl Tidepool {
         if has_result {
             // The Captain's own result stands, even if it arrived during a cancel's grace.
         } else if captain.is_some_and(|c| c.canceled) {
-            self.end(id, Status::Canceled, "canceled by the developer");
+            self.end(id, Status::Canceled, "canceled by the developer", true);
         } else {
             let how = match exit {
                 Ok(s) => match (s.code(), s.signal()) {
@@ -584,7 +619,8 @@ impl Tidepool {
                 Err(e) => format!("(wait failed: {e})"),
             };
             if versioned {
-                self.fail(id, &format!("exited {how} without a result"));
+                // stdout ended without a result: the stream can't be trusted.
+                self.end(id, Status::Failed, &format!("exited {how} without a result"), true);
             } else {
                 self.fail(
                     id,
