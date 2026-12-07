@@ -3,7 +3,7 @@ mod common;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{Harness, REPO, Sse, authed, send, sse};
+use common::{Harness, REPO, Sse, authed, log, send, sse};
 use serde_json::{Value, json};
 
 /// A Harness whose `gh issue create` returns issue 7.
@@ -50,8 +50,10 @@ fn status_names(seen: &[Value]) -> Vec<&str> {
 async fn captain_runs_tsx_in_the_factory_in_its_own_process_group() {
     let h = harness();
     let out = h.dir.path().join("captain");
+    let argv = h.dir.path().join("argv");
     h.factory_scenario(&format!(
-        r#"echo "$PWD|$*|$$|$(ps -o pgid= -p $$ | tr -d ' ')" > {out:?}
+        r#"echo "$PWD|$$|$(ps -o pgid= -p $$ | tr -d ' ')" > {out:?}
+           printf '%s\0' "$@" > {argv:?}
            echo '{{"type":"result","outcome":"blocked"}}'"#
     ));
     let r = authed(&h.start()).await;
@@ -64,8 +66,20 @@ async fn captain_runs_tsx_in_the_factory_in_its_own_process_group() {
         std::path::Path::new(f[0]).canonicalize().unwrap(),
         h.factory.canonicalize().unwrap()
     );
-    assert_eq!(f[1], "--env-file=.env src/main.ts acme/widgets 7 --events");
-    assert_eq!(f[2], f[3], "Captain is not its own process group leader");
+    assert_eq!(f[1], f[2], "Captain is not its own process group leader");
+    let argv = std::fs::read_to_string(&argv).unwrap();
+    assert_eq!(
+        argv.split_terminator('\0').collect::<Vec<_>>(),
+        [
+            "--env-file=.env",
+            "src/main.ts",
+            "acme/widgets",
+            "7",
+            "--events",
+            "--signature",
+            "> [!NOTE]\n> ⚓ **[Tidepool Captain](https://github.com/tr3mulant/tidepool) at the helm**",
+        ]
+    );
 }
 
 #[tokio::test]
@@ -164,4 +178,116 @@ async fn a_captain_that_cannot_be_spawned_fails_the_task_with_a_reason() {
     assert_eq!(status_names(&seen), ["failed"]);
     let reason = seen[0]["reason"].as_str().unwrap();
     assert!(reason.contains("tsx"), "{reason}");
+}
+
+/// Waits for SIGTERM, then touches `got-term`. Short sleeps, not `sleep 60 &`: a SIGTERM
+/// that lands in a forked child before it execs is swallowed by the inherited trap, and
+/// that `sleep` would then hold the pipes open for its whole duration.
+const UNTIL_TERM: &str = "while :; do sleep 0.01; done";
+
+/// A factory that prints `first`, then a claim that must go unread, then waits for SIGTERM.
+fn killable(first: &str) -> String {
+    format!(
+        r#"trap 'touch got-term; exit 0' TERM
+{first}
+echo '{{"type":"claim","ts":"t","issue":7,"claimed":true}}'
+{UNTIL_TERM}"#
+    )
+}
+
+/// Runs one Task on factory script `sh` (no `version` line added) and expects the version
+/// check to reject it: failed with a reason containing `reason`, the Captain killed, and
+/// no stdout Event stored besides that `result` (stderr `log` lines still are).
+async fn rejected(sh: &str, reason: &str) {
+    let h = harness();
+    h.factory_scenario_raw(sh);
+    let r = authed(&h.start()).await;
+    let (mut s, task) = send_message(&r).await;
+    s.next().await;
+    let seen = statuses(&mut s).await;
+    assert_eq!(status_names(&seen), ["failed"]);
+    let got = seen[0]["reason"].as_str().unwrap();
+    assert!(got.contains(reason), "{got}");
+    assert!(got.contains("check #7"), "names the issue to check: {got}");
+
+    let events = log(&r, &task["id"]).await;
+    let types = events.iter().map(|e| e["type"].as_str().unwrap());
+    let types: Vec<_> = types.filter(|t| *t != "log").collect();
+    assert_eq!(types, ["result"], "{events:?}");
+    assert!(h.factory.join("got-term").exists(), "Captain not killed");
+    assert_eq!(h.gh_calls().len(), 1, "only the issue create: no hand-back");
+}
+
+#[tokio::test]
+async fn a_matching_version_line_is_stored_first() {
+    let h = harness();
+    h.factory_scenario(r#"echo '{"type":"result","ts":"t","outcome":"blocked"}'"#);
+    let r = authed(&h.start()).await;
+    let (mut s, task) = send_message(&r).await;
+    s.next().await;
+    statuses(&mut s).await;
+    let events = log(&r, &task["id"]).await;
+    assert_eq!(events[0]["type"], "version");
+    assert_eq!(events[0]["protocol"], 1);
+}
+
+#[tokio::test]
+async fn another_protocol_major_is_rejected_naming_both() {
+    let v2 = r#"echo '{"type":"version","ts":"t","protocol":2}'"#;
+    rejected(&killable(v2), "factory speaks Frontend Protocol v2; tidepool speaks v1").await;
+}
+
+#[tokio::test]
+async fn a_protocol_that_is_not_a_major_is_rejected_as_unreadable() {
+    let v1_0 = r#"echo '{"type":"version","ts":"t","protocol":1.0}'"#;
+    rejected(
+        &killable(v1_0),
+        "version line's protocol 1.0 is not a major; tidepool speaks v1",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_first_line_that_is_not_version_is_rejected() {
+    rejected(&killable(""), "no version line: factory older than protocol v1").await;
+}
+
+/// Runs one Task on factory script `sh` that writes no stdout and expects the Frontend
+/// Protocol's "factory never started": failed with `reason`, stderr logged, no hand-back.
+async fn never_started(sh: &str, reason: &str) -> Harness {
+    let h = harness();
+    h.factory_scenario_raw(sh);
+    let r = authed(&h.start()).await;
+    let (mut s, task) = send_message(&r).await;
+    s.next().await;
+    let seen = statuses(&mut s).await;
+    assert_eq!(status_names(&seen), ["failed"]);
+    assert_eq!(seen[0]["reason"], reason);
+
+    let events = log(&r, &task["id"]).await;
+    assert_eq!(events[0]["type"], "log");
+    assert_eq!(events[0]["text"], "Cannot find module");
+    assert_eq!(h.gh_calls().len(), 1, "only the issue create: no hand-back");
+    h
+}
+
+#[tokio::test]
+async fn a_factory_that_exits_with_no_stdout_never_started() {
+    never_started(
+        "echo 'Cannot find module' >&2\nexit 1",
+        "factory didn't start: exited 1 with no stdout; its stderr is in the log",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_factory_that_closes_stdout_and_keeps_running_is_killed() {
+    let sh =
+        format!("trap 'touch got-term; exit 0' TERM\necho 'Cannot find module' >&2\nexec >/dev/null\n{UNTIL_TERM}");
+    let h = never_started(
+        &sh,
+        "factory didn't start: exited 0 with no stdout; its stderr is in the log",
+    )
+    .await;
+    assert!(h.factory.join("got-term").exists(), "Captain not killed");
 }

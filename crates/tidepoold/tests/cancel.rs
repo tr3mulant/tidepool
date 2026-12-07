@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{Harness, REPO, Sse, authed, send, sse};
+use common::{Harness, REPO, Sse, authed, log, send, sse};
 use serde_json::{Value, json};
 
 /// A Harness whose `gh issue create` returns issue 7.
@@ -46,19 +46,6 @@ async fn working_task(r: &Router) -> (Sse, Value) {
     (s, task)
 }
 
-/// The Task's whole log, through `end`.
-async fn log(r: &Router, id: &Value) -> Vec<Value> {
-    let mut s = sse(r, &format!("/api/tasks/{id}/events")).await;
-    let mut events = Vec::new();
-    loop {
-        let f = s.next().await;
-        if f.event == "end" {
-            return events;
-        }
-        events.push(f.data);
-    }
-}
-
 /// The outcomes of the log's `result` Events: a Task ends exactly once.
 fn results(events: &[Value]) -> Vec<&str> {
     events
@@ -95,6 +82,25 @@ async fn cancel_stops_a_captain_that_exits_on_sigterm() {
     let done = s.next().await.data;
     assert_eq!(done["id"], task["id"]);
     assert_eq!(done["status"], "canceled");
+    let events = log(&r, &task["id"]).await;
+    assert_eq!(results(&events), ["canceled"]);
+}
+
+#[tokio::test]
+async fn cancel_before_the_version_line_is_a_cancel_not_a_failure() {
+    let h = harness();
+    // No `version` line: the Captain is canceled before it writes any stdout.
+    h.factory_scenario_raw("trap 'exit 0' TERM\necho up > up\nwhile :; do sleep 0.01; done");
+    let r = authed(&h.start()).await;
+    let mut s = sse(&r, "/api/tasks/stream").await;
+    assert_eq!(s.next().await.event, "snapshot");
+    let (_, task) = create(&r).await;
+    assert_eq!(s.next().await.data["status"], "starting");
+    wait_for_file(&h.factory.join("up")).await;
+
+    assert_eq!(cancel(&r, &task["id"]).await.0, StatusCode::ACCEPTED);
+    let done = s.next().await.data;
+    assert_eq!(done["status"], "canceled", "{done}");
     let events = log(&r, &task["id"]).await;
     assert_eq!(results(&events), ["canceled"]);
 }

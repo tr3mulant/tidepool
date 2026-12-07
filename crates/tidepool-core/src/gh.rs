@@ -7,6 +7,10 @@ use serde_json::Value;
 
 use crate::Status;
 
+/// The Harbor Log header: every comment tidepool posts starts with it, so readers can tell
+/// it from the developer's own words.
+const HARBOR_LOG: &str = "> [!NOTE]\n> 🌊 **[tidepool](https://github.com/tr3mulant/tidepool) harbor log**";
+
 /// The `gh` CLI, run with `path` as PATH (`None` inherits the daemon's).
 /// Errors are gh's stderr (or what went wrong running it).
 #[derive(Debug)]
@@ -108,9 +112,10 @@ impl Gh {
         let failed = |step: &str, fix: &str, e: String| {
             format!("handing #{issue} back failed at {step}: {e}\nFix by hand: {fix}")
         };
-        let release =
+        let by_hand =
             format!("unassign #{issue}, remove agent:working, add ready-for-human, and comment why the Task {ended}.");
         let comment = |body: String| {
+            let body = format!("{HARBOR_LOG}\n\n{body}");
             self.run(&["issue", "comment", &number, "--repo", repo, "--body", &body])
                 .map_err(|e| {
                     let fix = format!("comment on #{issue} why the Task {ended}: {}", end.reason);
@@ -132,7 +137,7 @@ impl Gh {
                 "--json",
                 "url,headRepositoryOwner",
             ])
-            .map_err(|e| failed("checking for an open PR", &release, e))?;
+            .map_err(|e| failed("checking for an open PR", &by_hand, e))?;
         // --head also matches forks' branches of that name; only the Target Repo's own counts.
         let owner = repo.split('/').next().unwrap_or_default();
         let open = prs.as_array().into_iter().flatten().find(|pr| {
@@ -150,7 +155,7 @@ impl Gh {
 
         let state = self
             .json(&["issue", "view", &number, "--repo", repo, "--json", "labels,assignees"])
-            .map_err(|e| failed("reading its labels", &release, e))?;
+            .map_err(|e| failed("reading its labels", &by_hand, e))?;
         let names = |list: &str, key: &str| -> Vec<String> {
             let items = state[list].as_array().into_iter().flatten();
             items.filter_map(|i| i[key].as_str().map(String::from)).collect()
@@ -166,7 +171,7 @@ impl Gh {
         }
         edit.extend(["--remove-label", "agent:working", "--add-label", "ready-for-human"]);
         self.run(&edit)
-            .map_err(|e| failed("unassigning and relabeling", &release, e))?;
+            .map_err(|e| failed("unassigning and relabeling", &by_hand, e))?;
         comment(format!("Handed back: the Task {ended}.\n\n{details}"))?;
         Ok(format!(
             "handed #{issue} back: unassigned, removed agent:working, added ready-for-human"

@@ -22,6 +22,22 @@ _Avoid_: run, iteration, round
 One record a Captain reports about its progress while it runs, kept so the Task's log can be replayed.
 _Avoid_: message, log line
 
+**Hand-back**:
+Giving a claimed issue back to the developer when its Task fails or is canceled: unassign it, swap `agent:working` for `ready-for-human`, and comment why. tidepool's Hand-back ends at `ready-for-human` (story 42), unlike sandcastle-factory's own, which ends at `ready-for-agent`.
+_Avoid_: release, unclaim
+
+**Harbor Log**:
+The header every comment tidepool's own code posts on GitHub starts with, so readers can tell it from the developer's own words.
+_Avoid_: signature (see **Signature**)
+
+**Signature**:
+The header every comment and PR body a Captain posts starts with: "⚓ Tidepool Captain at the helm". tidepool passes it to sandcastle-factory with `--signature`. Same meaning as in sandcastle-factory.
+_Avoid_: footer, attribution, harbor log
+
+**Frontend Protocol**:
+sandcastle-factory's versioned contract for the programs that drive it, which tidepool is one of: how a Captain is started, the Events it writes to stdout (a `version` line first), and who does what, such as the Hand-back. tidepool follows the major it supports (v1) and rejects any other. Where a tidepool spec and the protocol disagree, the protocol wins. Same meaning as in sandcastle-factory.
+_Avoid_: events API, wire format
+
 ### Roles
 
 **Harbormaster**:

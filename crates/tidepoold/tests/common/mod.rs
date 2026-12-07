@@ -17,6 +17,12 @@ use tower::ServiceExt;
 /// The Target Repo the harness config lists.
 pub const REPO: &str = "acme/widgets";
 
+/// The first stdout line of a Frontend Protocol v1 factory.
+pub const VERSION_LINE: &str = r#"{"type":"version","ts":"t","protocol":1}"#;
+
+/// The header every comment tidepool posts starts with.
+pub const HARBOR_LOG: &str = "> [!NOTE]\n> 🌊 **[tidepool](https://github.com/tr3mulant/tidepool) harbor log**";
+
 pub struct Harness {
     pub dir: TempDir,
     /// `<dir>/tidepool.toml`
@@ -108,11 +114,17 @@ impl Harness {
         p
     }
 
-    /// Replace the fake factory's `node_modules/.bin/tsx` with a `/bin/sh` script.
+    /// Replace the fake factory's `node_modules/.bin/tsx` with a `/bin/sh` script that
+    /// prints the Frontend Protocol v1 `version` line, then runs `sh`.
     /// It runs with cwd = factory and receives the Captain argv
-    /// (`--env-file=.env src/main.ts <owner>/<repo> <issue> --events`).
+    /// (`--env-file=.env src/main.ts <owner>/<repo> <issue> --events --signature <text>`).
     /// Example: `r#"echo '{"type":"result","outcome":"pr_opened"}'; exit 0"#`.
     pub fn factory_scenario(&self, sh: &str) {
+        self.factory_scenario_raw(&format!("echo '{VERSION_LINE}'\n{sh}"));
+    }
+
+    /// [`Harness::factory_scenario`] without the `version` line.
+    pub fn factory_scenario_raw(&self, sh: &str) {
         write_script(&self.factory.join("node_modules/.bin/tsx"), sh);
     }
 
@@ -231,6 +243,19 @@ pub async fn authed(d: &Daemon) -> Router {
                 req
             }
         }))
+}
+
+/// A Task's whole log, through `end` (once the Task has ended, its post-exit work included).
+pub async fn log(router: &Router, id: &serde_json::Value) -> Vec<serde_json::Value> {
+    let mut s = sse(router, &format!("/api/tasks/{id}/events")).await;
+    let mut events = Vec::new();
+    loop {
+        let f = s.next().await;
+        if f.event == "end" {
+            return events;
+        }
+        events.push(f.data);
+    }
 }
 
 /// An open SSE response, read one frame at a time.
