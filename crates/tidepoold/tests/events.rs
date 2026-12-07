@@ -36,20 +36,25 @@ async fn send_message(r: &Router) -> (i64, Sse) {
     (task["id"].as_i64().unwrap(), s)
 }
 
-/// Reads the Task stream until a Task leaves `starting`/`working`; returns that Task.
-async fn ended(s: &mut Sse) -> Value {
-    loop {
+/// Reads the Task stream until Task `id` leaves `starting`/`working`, then its log to `end`;
+/// returns that Task.
+async fn ended(r: &Router, id: i64, s: &mut Sse) -> Value {
+    let task = loop {
         let t = s.next().await.data;
         if !["starting", "working"].contains(&t["status"].as_str().unwrap()) {
-            return t;
+            break t;
         }
-    }
+    };
+    // Its post-exit work (the hand-back's `gh` calls) runs after the status; `end` follows
+    // it. Returning sooner drops the Harness under it and the runtime waits on it forever.
+    read_log(&mut sse(r, &format!("/api/tasks/{id}/events")).await).await;
+    task
 }
 
 /// Sends a message and waits until its Task has ended; returns the Task's id.
 async fn finished_task(r: &Router) -> i64 {
     let (id, mut s) = send_message(r).await;
-    ended(&mut s).await;
+    ended(r, id, &mut s).await;
     id
 }
 
@@ -239,28 +244,72 @@ async fn stderr_lines_are_logged_while_starting() {
 }
 
 #[tokio::test]
-async fn unparseable_stdout_is_logged_and_unknown_types_and_fields_are_kept() {
+async fn unknown_types_and_fields_are_kept() {
     let h = harness(
-        r#"echo 'npm warn deprecated'
-           echo '{"no":"type"}'
-           echo '{"type":"weather","ts":"t","sky":"gray"}'
+        r#"echo '{"type":"weather","ts":"t","sky":"gray"}'
            echo '{"type":"result","ts":"t","v":9,"outcome":"blocked","mood":"meh"}'"#,
     );
     let r = authed(&h.start()).await;
     let (id, mut tasks) = send_message(&r).await;
-    assert_eq!(ended(&mut tasks).await["status"], "blocked");
+    assert_eq!(ended(&r, id, &mut tasks).await["status"], "blocked");
     let log = read_log(&mut sse(&r, &format!("/api/tasks/{id}/events")).await).await;
     assert_eq!(
-        lines(&log)[1..3],
-        [line("log", "npm warn deprecated"), line("log", r#"{"no":"type"}"#)]
-    );
-    assert_eq!(
-        log[3..],
+        log[1..],
         [
-            json!({"seq": 4, "ts": "t", "type": "weather", "sky": "gray"}),
-            json!({"seq": 5, "ts": "t", "type": "result", "v": 9, "outcome": "blocked", "mood": "meh"}),
+            json!({"seq": 2, "ts": "t", "type": "weather", "sky": "gray"}),
+            json!({"seq": 3, "ts": "t", "type": "result", "v": 9, "outcome": "blocked", "mood": "meh"}),
         ]
     );
+}
+
+/// A Captain that hangs after `sh` unless killed (the test would time out).
+fn hanging(sh: &str) -> Harness {
+    harness(&format!("{sh}\nsleep 60 & wait"))
+}
+
+#[tokio::test]
+async fn a_malformed_stdout_line_is_logged_kills_the_captain_and_fails_the_task() {
+    for (bad, reason) in [
+        ("npm warn deprecated", "malformed stdout line: npm warn deprecated"),
+        (r#"{"no":"type"}"#, r#"malformed stdout line: {"no":"type"}"#),
+    ] {
+        let h = hanging(&format!(
+            "echo '{bad}'\necho '{{\"type\":\"result\",\"ts\":\"t\",\"outcome\":\"blocked\"}}'"
+        ));
+        let r = authed(&h.start()).await;
+        let (id, mut tasks) = send_message(&r).await;
+        let task = ended(&r, id, &mut tasks).await;
+        assert_eq!(
+            (task["status"].as_str(), task["reason"].as_str()),
+            (Some("failed"), Some(reason))
+        );
+        let log = read_log(&mut sse(&r, &format!("/api/tasks/{id}/events")).await).await;
+        // Then the hand-back check's line; the later `result` is never read.
+        assert_eq!(lines(&log)[1..3], [line("log", bad), line("result", "")]);
+        assert_eq!(log[2]["reason"], reason);
+        assert_eq!(log[3]["type"], "log");
+        assert_eq!(log.len(), 4);
+    }
+}
+
+#[tokio::test]
+async fn a_long_malformed_line_is_cut_in_the_reason() {
+    let long = "x".repeat(300);
+    let h = hanging(&format!("echo '{long}'"));
+    let r = authed(&h.start()).await;
+    let (id, mut tasks) = send_message(&r).await;
+    let reason = ended(&r, id, &mut tasks).await["reason"].as_str().unwrap().to_string();
+    assert_eq!(reason, format!("malformed stdout line: {}…", "x".repeat(200)));
+}
+
+#[tokio::test]
+async fn a_captain_that_closes_stdout_without_a_result_is_killed_and_fails() {
+    let h = hanging("exec >&-");
+    let r = authed(&h.start()).await;
+    let (id, mut tasks) = send_message(&r).await;
+    let task = ended(&r, id, &mut tasks).await;
+    assert_eq!(task["status"], "failed");
+    assert_eq!(task["reason"], "stdout ended without a result; exited by signal 15");
 }
 
 #[tokio::test]
@@ -271,22 +320,22 @@ async fn a_captain_that_exits_without_a_result_fails_and_its_log_says_so() {
     );
     let r = authed(&h.start()).await;
     let (id, mut tasks) = send_message(&r).await;
-    let task = ended(&mut tasks).await;
+    let task = ended(&r, id, &mut tasks).await;
     assert_eq!(task["status"], "failed");
-    assert_eq!(task["reason"], "exited 3 without a result");
+    assert_eq!(task["reason"], "stdout ended without a result; exited 3");
     let log = read_log(&mut sse(&r, &format!("/api/tasks/{id}/events")).await).await;
-    assert_eq!(log.len(), 3);
+    assert_eq!(log.len(), 4); // then the hand-back check's line
     assert_eq!(log[2]["type"], "result");
     assert_eq!(log[2]["outcome"], "failed");
-    assert_eq!(log[2]["reason"], "exited 3 without a result");
+    assert_eq!(log[2]["reason"], "stdout ended without a result; exited 3");
 }
 
 #[tokio::test]
 async fn a_captain_killed_by_a_signal_fails_without_a_result() {
     let h = harness("kill -9 $$");
     let r = authed(&h.start()).await;
-    let (_, mut tasks) = send_message(&r).await;
-    let task = ended(&mut tasks).await;
+    let (id, mut tasks) = send_message(&r).await;
+    let task = ended(&r, id, &mut tasks).await;
     assert_eq!(task["status"], "failed");
-    assert_eq!(task["reason"], "exited by signal 9 without a result");
+    assert_eq!(task["reason"], "stdout ended without a result; exited by signal 9");
 }

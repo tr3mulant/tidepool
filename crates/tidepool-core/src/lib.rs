@@ -91,7 +91,7 @@ impl Status {
         !matches!(self, Status::Starting | Status::Working)
     }
 
-    /// A claimed Task ending this way hands its issue back.
+    /// A Task ending this way owes its issue a hand-back (see [`Store::set_status`]).
     fn needs_hand_back(self) -> bool {
         matches!(self, Status::Failed | Status::Canceled)
     }
